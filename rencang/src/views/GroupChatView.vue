@@ -1,6 +1,6 @@
 
 <script setup>
-import { computed, ref, nextTick, onMounted, watch } from 'vue'
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import {
   getGroupById,
@@ -19,11 +19,13 @@ const messages = ref([])
 
 const senderName = ref('')
 const senderEmail = ref('')
+const identifiedEmail = ref('')
 
 const loading = ref(true)
 const errorMessage = ref('')
 const successMessage = ref('')
 
+// Hanya anggota yang sudah disetujui yang dapat dikenali.
 const currentMember = computed(() => {
   if (!group.value || !Array.isArray(group.value.members)) {
     return null
@@ -31,20 +33,31 @@ const currentMember = computed(() => {
 
   const email = senderEmail.value.trim().toLowerCase()
 
-  if (!email) return null
+  if (!email || identifiedEmail.value !== email) return null
 
-  return group.value.members.find(
-    member => String(member.email || '').trim().toLowerCase() === email,
+  return group.value.members.find(member =>
+    String(member.email || '').trim().toLowerCase() === email &&
+    member.status === 'approved'
   ) || null
 })
 
 const isMember = computed(() => Boolean(currentMember.value))
 
-const memberCount = computed(() => {
-  return Array.isArray(group.value?.members)
-    ? group.value.members.length
-    : 0
+// Daftar hanya berisi anggota yang sudah disetujui, diurutkan berdasarkan nomor.
+const approvedMembers = computed(() => {
+  if (!Array.isArray(group.value?.members)) return []
+
+  return group.value.members
+    .filter(member => member.status === 'approved')
+    .slice()
+    .sort((a, b) => {
+      const numberA = Number(a.memberNumber) || Number.MAX_SAFE_INTEGER
+      const numberB = Number(b.memberNumber) || Number.MAX_SAFE_INTEGER
+      return numberA - numberB
+    })
 })
+
+const memberCount = computed(() => approvedMembers.value.length)
 
 const messagesWithMine = computed(() => {
   const currentEmail = senderEmail.value.trim().toLowerCase()
@@ -88,28 +101,42 @@ function formatDate(date) {
   })
 }
 
+function sortMessages(list) {
+  return [...list].sort((a, b) => {
+    return new Date(a.createdAt) - new Date(b.createdAt)
+  })
+}
+
 function loadGroupData() {
   loading.value = true
   errorMessage.value = ''
-  successMessage.value = ''
 
   try {
     const groupId = route.params.id
-
     group.value = getGroupById(groupId)
 
     if (!group.value) {
       messages.value = []
+      identifiedEmail.value = ''
       errorMessage.value = 'Kelompok tidak ditemukan.'
       return
     }
 
-    messages.value = getGroupMessages(groupId)
+    // Jika anggota sudah tidak disetujui, cabut identifikasi chat.
+    const email = identifiedEmail.value
+    const stillApproved = group.value.members?.some(member =>
+      String(member.email || '').trim().toLowerCase() === email &&
+      member.status === 'approved'
+    )
 
-    // Urutkan pesan dari yang paling lama ke terbaru
-    messages.value.sort((a, b) => {
-      return new Date(a.createdAt) - new Date(b.createdAt)
-    })
+    if (email && !stillApproved) {
+      identifiedEmail.value = ''
+      successMessage.value = ''
+      errorMessage.value = 'Akses chat tidak tersedia karena status keanggotaan berubah.'
+    }
+
+    messages.value = sortMessages(getGroupMessages(groupId))
+    nextTick(scrollToBottom)
   } catch (error) {
     console.error('Gagal memuat grup chat:', error)
     errorMessage.value = 'Gagal memuat data grup chat.'
@@ -119,26 +146,34 @@ function loadGroupData() {
 }
 
 function identifyMember() {
-  senderName.value = senderName.value.trim()
-  senderEmail.value = senderEmail.value.trim().toLowerCase()
+  const name = senderName.value.trim()
+  const email = senderEmail.value.trim().toLowerCase()
 
-  if (!senderName.value) {
+  if (!name) {
     errorMessage.value = 'Masukkan nama terlebih dahulu.'
     return
   }
 
-  if (!isValidGmail(senderEmail.value)) {
+  if (!isValidGmail(email)) {
     errorMessage.value = 'Masukkan alamat Gmail yang valid.'
     return
   }
 
-  if (!currentMember.value) {
+  const member = group.value?.members?.find(item =>
+    String(item.email || '').trim().toLowerCase() === email &&
+    item.status === 'approved'
+  )
+
+  if (!member) {
+    identifiedEmail.value = ''
     errorMessage.value = 'Gmail ini belum terdaftar sebagai anggota kelompok yang diterima.'
     return
   }
 
-  // Gunakan nama resmi dari data keanggotaan
-  senderName.value = currentMember.value.name
+  // Nama resmi diambil dari data keanggotaan.
+  senderName.value = member.name
+  senderEmail.value = email
+  identifiedEmail.value = email
 
   errorMessage.value = ''
   successMessage.value = 'Identitas anggota berhasil dikenali.'
@@ -154,7 +189,7 @@ async function sendMessage() {
     return
   }
 
-  if (!isMember.value) {
+  if (!isMember.value || !currentMember.value) {
     errorMessage.value = 'Kamu harus menjadi anggota yang diterima untuk mengirim pesan.'
     return
   }
@@ -169,9 +204,8 @@ async function sendMessage() {
       text,
     )
 
-    messages.value.push(newMessage)
+    messages.value = sortMessages([...messages.value, newMessage])
     messageInput.value = ''
-
     errorMessage.value = ''
 
     await scrollToBottom()
@@ -190,27 +224,42 @@ async function scrollToBottom() {
   }
 }
 
+// Memuat ulang data kelompok sekaligus riwayat pesan.
 function refreshMessages() {
-  if (!group.value) return
+  loadGroupData()
+}
 
-  messages.value = getGroupMessages(group.value.id)
+// Perubahan localStorage dari tab lain pada origin yang sama akan diperbarui.
+function handleStorageChange(event) {
+  const relevantKeys = [
+    'rencang_created_groups',
+    'rencang_my_groups',
+    'rencang_group_messages',
+  ]
 
-  messages.value.sort((a, b) => {
-    return new Date(a.createdAt) - new Date(b.createdAt)
-  })
-
-  scrollToBottom()
+  if (event.key === null || relevantKeys.includes(event.key)) {
+    loadGroupData()
+  }
 }
 
 watch(
   () => route.params.id,
   () => {
+    identifiedEmail.value = ''
+    senderName.value = ''
+    senderEmail.value = ''
+    successMessage.value = ''
     loadGroupData()
   },
 )
 
 onMounted(() => {
   loadGroupData()
+  window.addEventListener('storage', handleStorageChange)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('storage', handleStorageChange)
 })
 </script>
 
@@ -299,11 +348,11 @@ onMounted(() => {
           <h3>Anggota Kelompok ({{ memberCount }})</h3>
 
           <div
-            v-if="group.members?.length"
+            v-if="approvedMembers.length"
           >
 
             <div
-              v-for="(member, index) in group.members"
+              v-for="(member, index) in approvedMembers"
               :key="member.email || index"
               class="member-item"
             >
@@ -316,7 +365,8 @@ onMounted(() => {
                 <strong>{{ member.name }}</strong>
 
                 <small>
-                  {{ member.role === 'creator' ? 'Pembuat Kelompok' : 'Anggota' }}
+                  No. {{ member.memberNumber || index + 1 }}
+                  · {{ member.role === 'creator' ? 'Ketua Kelompok' : 'Anggota' }}
                 </small>
               </div>
 
@@ -364,8 +414,7 @@ onMounted(() => {
           <h3>Identifikasi Anggota</h3>
 
           <p>
-            Masukkan nama dan Gmail yang digunakan saat membuat kelompok
-            atau mengajukan keanggotaan.
+            Masukkan nama dan Gmail yang terdaftar pada keanggotaan kelompok.
           </p>
 
           <form
@@ -394,8 +443,7 @@ onMounted(() => {
           </form>
 
           <p class="identity-note">
-            Hanya Gmail yang tercatat sebagai anggota kelompok yang diterima
-            yang dapat mengirim pesan.
+            Pencocokan nama dan Gmail ini merupakan identifikasi pada prototipe, bukan autentikasi akun. Hanya anggota berstatus diterima yang dapat mengirim pesan.
           </p>
 
         </div>
@@ -410,7 +458,7 @@ onMounted(() => {
           <div>
             <strong>{{ currentMember.name }}</strong>
             <small>
-              {{ currentMember.role === 'creator' ? 'Pembuat Kelompok' : 'Anggota Kelompok' }}
+              {{ currentMember.role === 'creator' ? 'Ketua Kelompok' : 'Anggota Kelompok' }}
             </small>
           </div>
 

@@ -27,28 +27,30 @@ export function isValidGmail(email) {
   return /^[a-z0-9._%+-]+@gmail\.com$/i.test(normalizeEmail(email))
 }
 
-// Menyamakan struktur dan nomor seluruh anggota kelompok.
+// Menyamakan struktur anggota tanpa mengubah identitas dan status mereka.
 function normalizeGroup(group) {
   const members = Array.isArray(group.members)
     ? group.members
     : []
 
-  // Ketua selalu ditempatkan pada urutan pertama.
-  const creatorIndex = members.findIndex(
+  // Ketua hanya dikenali berdasarkan role creator.
+  const creator = members.find(
     member => member.role === 'creator'
   )
 
-  const orderedMembers = [...members]
+  const otherMembers = members.filter(
+    member => member !== creator
+  )
 
-  if (creatorIndex > 0) {
-    const [creator] = orderedMembers.splice(creatorIndex, 1)
-    orderedMembers.unshift(creator)
-  }
+  // Tempatkan ketua di urutan pertama jika datanya tersedia.
+  const orderedMembers = creator
+    ? [creator, ...otherMembers]
+    : otherMembers
 
   const normalizedMembers = orderedMembers.map((member, index) => ({
     ...member,
-    role: index === 0 ? 'creator' : 'member',
-    status: 'approved',
+    role: member.role === 'creator' ? 'creator' : 'member',
+    status: member.status || 'approved',
     memberNumber: index + 1,
   }))
 
@@ -103,9 +105,12 @@ export function getGroupById(id) {
   ) || null
 }
 
+// Menghitung hanya anggota yang sudah disetujui.
 export function getMemberCount(group) {
   return Array.isArray(group?.members)
-    ? group.members.length
+    ? group.members.filter(
+        member => member.status === 'approved'
+      ).length
     : 0
 }
 
@@ -169,7 +174,7 @@ export function submitApplication(application) {
     throw new Error('Kelompok tidak ditemukan.')
   }
 
-  if (group.members.length >= group.capacity) {
+  if (getMemberCount(group) >= group.capacity) {
     throw new Error('Kelompok sudah mencapai kapasitas maksimal.')
   }
 
@@ -233,10 +238,11 @@ export function updateApplication(application, newStatus) {
     const email = normalizeEmail(application.email)
 
     const alreadyMember = group.members.some(
-      member => normalizeEmail(member.email) === email
+      member => normalizeEmail(member.email) === email &&
+        member.status === 'approved'
     )
 
-    if (!alreadyMember && group.members.length >= group.capacity) {
+    if (!alreadyMember && getMemberCount(group) >= group.capacity) {
       throw new Error('Kelompok sudah mencapai kapasitas maksimal.')
     }
 
@@ -246,12 +252,12 @@ export function updateApplication(application, newStatus) {
         email,
         role: 'member',
         status: 'approved',
-        memberNumber: group.members.length + 1,
+        memberNumber: getMemberCount(group) + 1,
         joinedAt: new Date().toISOString(),
       })
     }
 
-    // Nomor anggota disusun ulang agar selalu berurutan.
+    // Normalisasi nomor anggota tanpa mengubah role ketua.
     const normalizedGroup = normalizeGroup(group)
 
     const groups = getGroups().map(item =>

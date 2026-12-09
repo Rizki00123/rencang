@@ -20,19 +20,19 @@ function loadData() {
     const allGroups = getGroups()
     const allApplications = getApplications()
 
-    // Kelompok yang dibuat oleh pengguna
+    // Kelompok yang dibuat oleh pengguna.
     const createdGroups = allGroups.filter(
-      group => group.createdByMe === true,
+      group => group.createdByMe === true
     )
 
-    // Kelompok yang pengajuannya sudah diterima
+    // Kelompok dengan pengajuan yang sudah diterima.
     const approvedGroupIds = new Set(
       allApplications
         .filter(application => application.status === 'approved')
-        .map(application => String(application.groupId)),
+        .map(application => String(application.groupId))
     )
 
-    // Gabungkan kelompok buatan sendiri dan kelompok yang diikuti
+    // Gabungkan kelompok buatan sendiri dan kelompok yang diikuti.
     const combinedGroups = new Map()
 
     createdGroups.forEach(group => {
@@ -55,8 +55,9 @@ function loadData() {
 
     myGroups.value = Array.from(combinedGroups.values())
 
-    // Riwayat pengajuan pada perangkat ini
+    // Riwayat pengajuan pada perangkat ini.
     myApplications.value = allApplications
+
   } catch (error) {
     console.error('Gagal memuat data RENCANG:', error)
     errorMessage.value = 'Gagal memuat data. Silakan coba lagi.'
@@ -69,22 +70,42 @@ function refreshData() {
   loadData()
 }
 
-function getMemberCount(group) {
-  return Array.isArray(group.members)
-    ? group.members.length
-    : 0
+// Mengambil anggota yang sudah disetujui dan mengurutkannya.
+function getOrderedMembers(group) {
+  if (!Array.isArray(group.members)) {
+    return []
+  }
+
+  return group.members
+    .filter(member => member.status === 'approved')
+    .sort((a, b) => {
+      return Number(a.memberNumber || 0) -
+        Number(b.memberNumber || 0)
+    })
 }
 
+// Menghitung jumlah anggota yang sudah disetujui.
+function getMemberCount(group) {
+  return getOrderedMembers(group).length
+}
+
+// Menampilkan nomor anggota.
+function getMemberNumber(member, index) {
+  return Number(member.memberNumber) || index + 1
+}
+
+// Menampilkan nama kelompok berdasarkan ID.
 function getGroupName(groupId) {
   const group = myGroups.value.find(
-    item => String(item.id) === String(groupId),
+    item => String(item.id) === String(groupId)
   )
 
   if (group) return group.title
 
   const allGroups = getGroups()
+
   const found = allGroups.find(
-    item => String(item.id) === String(groupId),
+    item => String(item.id) === String(groupId)
   )
 
   return found?.title || 'Kelompok tidak ditemukan'
@@ -126,14 +147,14 @@ function formatDate(date) {
 
 const pendingCount = computed(() =>
   myApplications.value.filter(
-    item => item.status === 'pending',
-  ).length,
+    item => item.status === 'pending'
+  ).length
 )
 
 const approvedCount = computed(() =>
   myApplications.value.filter(
-    item => item.status === 'approved',
-  ).length,
+    item => item.status === 'approved'
+  ).length
 )
 
 onMounted(loadData)
@@ -290,7 +311,7 @@ onMounted(loadData)
                 v-if="group.role === 'creator'"
                 class="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700"
               >
-                Pembuat
+                Ketua Kelompok
               </span>
 
               <span
@@ -338,20 +359,27 @@ onMounted(loadData)
               </div>
 
               <div
-                v-if="group.members?.length"
-                class="mt-3 space-y-3"
+                v-if="getOrderedMembers(group).length"
+                class="mt-4 space-y-3"
               >
 
                 <div
-                  v-for="(member, index) in group.members"
+                  v-for="(member, index) in getOrderedMembers(group)"
                   :key="member.email || index"
-                  class="flex items-center gap-3"
+                  class="flex items-center gap-3 rounded-xl border border-slate-100 p-3"
                 >
 
+                  <!-- NOMOR ANGGOTA -->
+                  <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
+                    {{ getMemberNumber(member, index) }}
+                  </div>
+
+                  <!-- FOTO INISIAL -->
                   <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-sm font-bold text-indigo-700">
                     {{ (member.name || '?').charAt(0).toUpperCase() }}
                   </div>
 
+                  <!-- IDENTITAS ANGGOTA -->
                   <div class="min-w-0 flex-1">
                     <p class="truncate text-sm font-semibold text-slate-800">
                       {{ member.name }}
@@ -362,16 +390,17 @@ onMounted(loadData)
                     </p>
                   </div>
 
+                  <!-- JABATAN -->
                   <span
                     v-if="member.role === 'creator'"
-                    class="rounded-full bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700"
+                    class="rounded-full bg-violet-50 px-2 py-1 text-xs font-semibold text-violet-700"
                   >
-                    Pembuat
+                    Ketua
                   </span>
 
                   <span
                     v-else
-                    class="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700"
+                    class="rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700"
                   >
                     Anggota
                   </span>
@@ -396,11 +425,15 @@ onMounted(loadData)
                       group.capacity > 0
                         ? (getMemberCount(group) / group.capacity) * 100
                         : 0,
-                      100,
+                      100
                     )}%`,
                   }"
                 ></div>
               </div>
+
+              <p class="mt-2 text-right text-xs text-slate-400">
+                {{ getMemberCount(group) }} dari {{ group.capacity }} anggota
+              </p>
 
             </div>
 

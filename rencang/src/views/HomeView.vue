@@ -1,7 +1,7 @@
 
 <script setup>
 import { computed, ref, onMounted } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import {
   getGroups,
   createGroup,
@@ -80,6 +80,19 @@ const selectedGroup = ref(null)
 const showJoinForm = ref(false)
 const applicationSubmitted = ref(false)
 const notification = ref('')
+
+const router = useRouter()
+
+function handleLogout() {
+  const confirmed = window.confirm(
+    'Apakah kamu yakin ingin keluar dari RENCANG?'
+  )
+
+  if (!confirmed) return
+
+  router.push('/login')
+}
+
 
 const categories = [
   'Semua',
@@ -342,7 +355,7 @@ onMounted(refreshGroups)
     <!-- NAVBAR -->
     <header class="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex max-w-7xl items-center justify-between px-5 py-4">
-        <RouterLink to="/" class="flex items-center gap-3">
+        <RouterLink to="/home" class="flex items-center gap-3">
           <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-lg font-bold text-white">
             R
           </div>
@@ -370,6 +383,13 @@ onMounted(refreshGroups)
             class="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
           >
             + Buat Kelompok
+          </button>
+
+          <button
+            @click="handleLogout"
+            class="rounded-lg border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-50"
+          >
+            Logout
           </button>
         </nav>
       </div>
