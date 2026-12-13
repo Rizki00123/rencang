@@ -1,13 +1,23 @@
 
 <script setup>
-import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import {
+  computed,
+  ref,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  watch,
+} from 'vue'
+
 import { useRoute, RouterLink } from 'vue-router'
+
 import {
   getGroupById,
   getGroupMessages,
   sendGroupMessage,
-  isValidGmail,
-} from '../utils/rencangStorage'
+  getCurrentProfile,
+  subscribeToGroupMessages,
+} from '../services/rencangService'
 
 const route = useRoute()
 
@@ -16,64 +26,34 @@ const messageContainer = ref(null)
 
 const group = ref(null)
 const messages = ref([])
-
-const senderName = ref('')
-const senderEmail = ref('')
-const identifiedEmail = ref('')
+const profile = ref(null)
 
 const loading = ref(true)
+const sending = ref(false)
+
 const errorMessage = ref('')
 const successMessage = ref('')
 
-// Hanya anggota yang sudah disetujui yang dapat dikenali.
-const currentMember = computed(() => {
-  if (!group.value || !Array.isArray(group.value.members)) {
-    return null
-  }
+let unsubscribeMessages = null
 
-  const email = senderEmail.value.trim().toLowerCase()
-
-  if (!email || identifiedEmail.value !== email) return null
-
-  return group.value.members.find(member =>
-    String(member.email || '').trim().toLowerCase() === email &&
-    member.status === 'approved'
-  ) || null
-})
-
-const isMember = computed(() => Boolean(currentMember.value))
-
-// Daftar hanya berisi anggota yang sudah disetujui, diurutkan berdasarkan nomor.
+// Anggota yang sudah disetujui
 const approvedMembers = computed(() => {
-  if (!Array.isArray(group.value?.members)) return []
-
-  return group.value.members
-    .filter(member => member.status === 'approved')
-    .slice()
-    .sort((a, b) => {
-      const numberA = Number(a.memberNumber) || Number.MAX_SAFE_INTEGER
-      const numberB = Number(b.memberNumber) || Number.MAX_SAFE_INTEGER
-      return numberA - numberB
-    })
+  return (group.value?.members || []).filter(
+    member => member.status === 'approved'
+  )
 })
 
 const memberCount = computed(() => approvedMembers.value.length)
 
-const messagesWithMine = computed(() => {
-  const currentEmail = senderEmail.value.trim().toLowerCase()
-
-  return messages.value.map(message => ({
-    ...message,
-    mine: Boolean(
-      currentEmail &&
-      String(message.senderEmail || '').trim().toLowerCase() === currentEmail
-    ),
-    sender: message.senderName || 'Anggota',
-    text: message.content || '',
-    time: formatTime(message.createdAt),
-  }))
+// Identitas akun yang sedang login
+const currentMember = computed(() => {
+  return approvedMembers.value.find(member => {
+    const memberId = member.userId ?? member.user_id
+    return String(memberId) === String(profile.value?.id)
+  })
 })
 
+// Format waktu pesan
 function formatTime(date) {
   if (!date) return ''
 
@@ -87,6 +67,7 @@ function formatTime(date) {
   })
 }
 
+// Format tanggal pesan
 function formatDate(date) {
   if (!date) return ''
 
@@ -101,120 +82,70 @@ function formatDate(date) {
   })
 }
 
-function sortMessages(list) {
-  return [...list].sort((a, b) => {
-    return new Date(a.createdAt) - new Date(b.createdAt)
+// Mengurutkan pesan berdasarkan waktu
+function sortMessages(data) {
+  return [...(data || [])].sort((a, b) => {
+    const dateA = new Date(a.createdAt ?? a.created_at ?? 0).getTime()
+    const dateB = new Date(b.createdAt ?? b.created_at ?? 0).getTime()
+
+    return dateA - dateB
   })
 }
 
-function loadGroupData() {
-  loading.value = true
-  errorMessage.value = ''
+// Menentukan pesan milik akun sendiri atau anggota lain
+const messagesWithMine = computed(() => {
+  const myId = profile.value?.id
 
-  try {
-    const groupId = route.params.id
-    group.value = getGroupById(groupId)
+  const result = messages.value.map(message => {
+    const senderId = message.senderId ?? message.sender_id
+    const senderName = message.senderName ?? message.sender_name
+    const createdAt = message.createdAt ?? message.created_at
+    const content = message.content ?? ''
 
-    if (!group.value) {
-      messages.value = []
-      identifiedEmail.value = ''
-      errorMessage.value = 'Kelompok tidak ditemukan.'
-      return
-    }
-
-    // Jika anggota sudah tidak disetujui, cabut identifikasi chat.
-    const email = identifiedEmail.value
-    const stillApproved = group.value.members?.some(member =>
-      String(member.email || '').trim().toLowerCase() === email &&
-      member.status === 'approved'
+    const mine = Boolean(
+      myId &&
+      senderId &&
+      String(senderId).toLowerCase() ===
+        String(myId).toLowerCase()
     )
 
-    if (email && !stillApproved) {
-      identifiedEmail.value = ''
-      successMessage.value = ''
-      errorMessage.value = 'Akses chat tidak tersedia karena status keanggotaan berubah.'
+    return {
+      ...message,
+      mine,
+      sender: senderName || 'Anggota',
+      senderId,
+      text: content,
+      time: formatTime(createdAt),
+      date: formatDate(createdAt),
     }
+  })
 
-    messages.value = sortMessages(getGroupMessages(groupId))
-    nextTick(scrollToBottom)
-  } catch (error) {
-    console.error('Gagal memuat grup chat:', error)
-    errorMessage.value = 'Gagal memuat data grup chat.'
-  } finally {
-    loading.value = false
-  }
-}
-
-function identifyMember() {
-  const name = senderName.value.trim()
-  const email = senderEmail.value.trim().toLowerCase()
-
-  if (!name) {
-    errorMessage.value = 'Masukkan nama terlebih dahulu.'
-    return
-  }
-
-  if (!isValidGmail(email)) {
-    errorMessage.value = 'Masukkan alamat Gmail yang valid.'
-    return
-  }
-
-  const member = group.value?.members?.find(item =>
-    String(item.email || '').trim().toLowerCase() === email &&
-    item.status === 'approved'
+  // Diagnostik: periksa identitas setiap pengirim di Console
+  console.table(
+    result.map(message => ({
+      sender: message.sender,
+      senderId: message.senderId,
+      myId,
+      mine: message.mine,
+    }))
   )
 
-  if (!member) {
-    identifiedEmail.value = ''
-    errorMessage.value = 'Gmail ini belum terdaftar sebagai anggota kelompok yang diterima.'
-    return
-  }
+  return result
+})
 
-  // Nama resmi diambil dari data keanggotaan.
-  senderName.value = member.name
-  senderEmail.value = email
-  identifiedEmail.value = email
+// Mengubah nama menjadi inisial avatar
+function getInitials(name) {
+  if (!name) return 'A'
 
-  errorMessage.value = ''
-  successMessage.value = 'Identitas anggota berhasil dikenali.'
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(word => word.charAt(0).toUpperCase())
+    .join('')
 }
 
-async function sendMessage() {
-  const text = messageInput.value.trim()
-
-  if (!text) return
-
-  if (!group.value) {
-    errorMessage.value = 'Kelompok tidak ditemukan.'
-    return
-  }
-
-  if (!isMember.value || !currentMember.value) {
-    errorMessage.value = 'Kamu harus menjadi anggota yang diterima untuk mengirim pesan.'
-    return
-  }
-
-  try {
-    const newMessage = sendGroupMessage(
-      group.value.id,
-      {
-        name: currentMember.value.name,
-        email: currentMember.value.email,
-      },
-      text,
-    )
-
-    messages.value = sortMessages([...messages.value, newMessage])
-    messageInput.value = ''
-    errorMessage.value = ''
-
-    await scrollToBottom()
-  } catch (error) {
-    console.error('Gagal mengirim pesan:', error)
-    errorMessage.value = error.message || 'Pesan gagal dikirim.'
-  }
-}
-
+// Menggulir chat ke pesan paling bawah
 async function scrollToBottom() {
   await nextTick()
 
@@ -224,372 +155,340 @@ async function scrollToBottom() {
   }
 }
 
-// Memuat ulang data kelompok sekaligus riwayat pesan.
-function refreshMessages() {
-  loadGroupData()
-}
+// Mengambil data kelompok dan pesan
+async function loadGroupData() {
+  loading.value = true
+  errorMessage.value = ''
 
-// Perubahan localStorage dari tab lain pada origin yang sama akan diperbarui.
-function handleStorageChange(event) {
-  const relevantKeys = [
-    'rencang_created_groups',
-    'rencang_my_groups',
-    'rencang_group_messages',
-  ]
+  try {
+    profile.value = await getCurrentProfile()
 
-  if (event.key === null || relevantKeys.includes(event.key)) {
-    loadGroupData()
+    const groupId = route.params.id
+
+    group.value = await getGroupById(groupId)
+
+    if (!group.value) {
+      messages.value = []
+      errorMessage.value = 'Kelompok tidak ditemukan.'
+      return
+    }
+
+    const data = await getGroupMessages(groupId)
+
+    messages.value = sortMessages(data)
+
+    console.log('PROFILE ID:', profile.value?.id)
+    console.log('JUMLAH PESAN:', messages.value.length)
+
+    await scrollToBottom()
+  } catch (error) {
+    console.error('Gagal memuat grup chat:', error)
+
+    errorMessage.value =
+      error.message || 'Gagal memuat data grup chat.'
+  } finally {
+    loading.value = false
   }
 }
 
+// Mengirim pesan
+async function sendMessage() {
+  const content = messageInput.value.trim()
+
+  if (!content || sending.value) return
+
+  if (!profile.value?.id) {
+    errorMessage.value = 'Silakan login terlebih dahulu.'
+    return
+  }
+
+  sending.value = true
+  errorMessage.value = ''
+  successMessage.value = ''
+
+  try {
+    const newMessage = await sendGroupMessage(
+      route.params.id,
+      content
+    )
+
+    // Tambahkan pesan jika belum diterima melalui realtime
+    const newId = newMessage.id
+
+    const alreadyExists = messages.value.some(
+      message => String(message.id) === String(newId)
+    )
+
+    if (!alreadyExists) {
+      messages.value = sortMessages([
+        ...messages.value,
+        newMessage,
+      ])
+    }
+
+    messageInput.value = ''
+
+    await scrollToBottom()
+  } catch (error) {
+    console.error('Gagal mengirim pesan:', error)
+
+    errorMessage.value =
+      error.message || 'Pesan gagal dikirim.'
+  } finally {
+    sending.value = false
+  }
+}
+
+// Memuat ulang pesan
+async function refreshMessages() {
+  try {
+    const data = await getGroupMessages(route.params.id)
+    messages.value = sortMessages(data)
+
+    await scrollToBottom()
+  } catch (error) {
+    console.error('Gagal memperbarui pesan:', error)
+  }
+}
+
+// Menghubungkan realtime Supabase
+function connectRealtime() {
+  if (unsubscribeMessages) {
+    unsubscribeMessages()
+    unsubscribeMessages = null
+  }
+
+  const groupId = route.params.id
+
+  if (!groupId) return
+
+  unsubscribeMessages = subscribeToGroupMessages(
+    groupId,
+    newMessage => {
+      const alreadyExists = messages.value.some(
+        message => String(message.id) === String(newMessage.id)
+      )
+
+      if (!alreadyExists) {
+        messages.value = sortMessages([
+          ...messages.value,
+          newMessage,
+        ])
+
+        scrollToBottom()
+      }
+    }
+  )
+}
+
+// Muat ulang ketika ID kelompok berubah
 watch(
   () => route.params.id,
-  () => {
-    identifiedEmail.value = ''
-    senderName.value = ''
-    senderEmail.value = ''
-    successMessage.value = ''
-    loadGroupData()
-  },
+  async () => {
+    if (unsubscribeMessages) {
+      unsubscribeMessages()
+      unsubscribeMessages = null
+    }
+
+    await loadGroupData()
+    connectRealtime()
+  }
 )
 
-onMounted(() => {
-  loadGroupData()
-  window.addEventListener('storage', handleStorageChange)
+onMounted(async () => {
+  await loadGroupData()
+  connectRealtime()
 })
 
 onUnmounted(() => {
-  window.removeEventListener('storage', handleStorageChange)
+  if (unsubscribeMessages) {
+    unsubscribeMessages()
+    unsubscribeMessages = null
+  }
 })
 </script>
 
 <template>
-  <div class="group-chat-page">
+  <div class="chat-page">
+    <!-- Loading -->
+    <div v-if="loading" class="loading-container">
+      <div class="loader"></div>
+      <p>Memuat percakapan...</p>
+    </div>
 
-    <!-- NAVBAR -->
-    <header class="chat-navbar">
-      <RouterLink to="/" class="brand">
-        <span class="brand-icon">R</span>
+    <template v-else>
+      <div v-if="errorMessage" class="alert alert-error">
+        {{ errorMessage }}
+      </div>
 
-        <span>
-          <strong>RENCANG</strong>
-          <small>Temukan Teman, Wujudkan Karya</small>
-        </span>
-      </RouterLink>
+      <div v-if="successMessage" class="alert alert-success">
+        {{ successMessage }}
+      </div>
 
-      <RouterLink to="/" class="back-home">
-        ← Beranda
-      </RouterLink>
-    </header>
-
-    <!-- LOADING -->
-    <main
-      v-if="loading"
-      class="loading-state"
-    >
-      Memuat data kelompok...
-    </main>
-
-    <!-- KELOMPOK TIDAK DITEMUKAN -->
-    <main
-      v-else-if="!group"
-      class="empty-state"
-    >
-      <h2>Kelompok tidak ditemukan</h2>
-
-      <p>
-        Kelompok ini mungkin sudah tidak tersedia.
-      </p>
-
-      <RouterLink to="/">
-        Kembali ke Beranda
-      </RouterLink>
-    </main>
-
-    <!-- CHAT LAYOUT -->
-    <main
-      v-else
-      class="chat-layout"
-    >
-
-      <!-- SIDEBAR -->
-      <aside class="group-sidebar">
-
-        <RouterLink
-          to="/my-groups"
-          class="back-group"
-        >
-          ← Kembali ke Kelompok Saya
-        </RouterLink>
-
-        <!-- PROFIL KELOMPOK -->
-        <div class="group-profile">
-
-          <div class="group-avatar">
-            {{ (group.title || 'G').charAt(0).toUpperCase() }}
+      <div v-if="group" class="chat-layout">
+        <!-- Sidebar informasi kelompok -->
+        <aside class="group-sidebar">
+          <div class="sidebar-top">
+            <RouterLink
+  to="/my-groups"
+  class="back-link"
+>
+  ← Kembali ke Kelompok
+</RouterLink>
           </div>
 
-          <h2>{{ group.title }}</h2>
-
-          <p>{{ group.category }}</p>
-
-          <div class="member-summary">
-            <span>{{ memberCount }} anggota</span>
-            <span class="online-text">
-              ● Status online belum tersedia
-            </span>
-          </div>
-
-        </div>
-
-        <!-- DAFTAR ANGGOTA -->
-        <div class="member-section">
-
-          <h3>Anggota Kelompok ({{ memberCount }})</h3>
-
-          <div
-            v-if="approvedMembers.length"
-          >
-
-            <div
-              v-for="(member, index) in approvedMembers"
-              :key="member.email || index"
-              class="member-item"
-            >
-
-              <div class="member-avatar">
-                {{ (member.name || '?').charAt(0).toUpperCase() }}
-              </div>
-
-              <div class="member-info">
-                <strong>{{ member.name }}</strong>
-
-                <small>
-                  No. {{ member.memberNumber || index + 1 }}
-                  · {{ member.role === 'creator' ? 'Ketua Kelompok' : 'Anggota' }}
-                </small>
-              </div>
-
+          <div class="group-information">
+            <div class="group-icon">
+              {{ getInitials(group.name || group.title || 'Kelompok') }}
             </div>
 
+            <h2>{{ group.name || group.title || 'Kelompok RENCANG' }}</h2>
+
+            <p class="group-description">
+              {{ group.description || 'Ruang diskusi anggota kelompok.' }}
+            </p>
+
+            <div class="member-total">
+              <span>Anggota kelompok</span>
+              <strong>{{ memberCount }}</strong>
+            </div>
           </div>
 
-          <p
-            v-else
-            class="empty-members"
-          >
-            Belum ada anggota kelompok.
-          </p>
+          <div class="members-section">
+            <h3>Anggota Kelompok</h3>
 
-        </div>
+            <div
+              v-for="member in approvedMembers"
+              :key="member.userId || member.user_id || member.email"
+              class="member-item"
+            >
+              <div class="member-avatar">
+                {{ getInitials(member.name || member.full_name || member.email) }}
+              </div>
 
-      </aside>
+              <div class="member-information">
+                <strong>
+                  {{ member.name || member.full_name || 'Anggota' }}
+                </strong>
 
-      <!-- AREA CHAT -->
-      <section class="chat-main">
+                <span>
+                  {{
+                    String(member.userId ?? member.user_id) ===
+                    String(profile?.id)
+                      ? 'Anda'
+                      : 'Anggota'
+                  }}
+                </span>
+              </div>
+            </div>
 
-        <!-- HEADER CHAT -->
-        <div class="chat-header">
-
-          <div class="chat-title">
-            <h2>{{ group.title }}</h2>
-
-            <p>
-              Ruang komunikasi anggota kelompok
+            <p
+              v-if="approvedMembers.length === 0"
+              class="empty-members"
+            >
+              Belum ada anggota yang terdaftar.
             </p>
           </div>
+        </aside>
 
-          <span class="chat-member-count">
-            {{ memberCount }} anggota
-          </span>
+        <!-- Bagian utama chat -->
+        <main class="chat-main">
+          <header class="chat-header">
+            <div class="header-avatar">
+              {{ getInitials(group.name || group.title || 'Kelompok') }}
+            </div>
 
-        </div>
+            <div class="header-information">
+              <h1>{{ group.name || group.title || 'Chat Kelompok' }}</h1>
+              <p>{{ memberCount }} anggota kelompok</p>
+            </div>
 
-        <!-- IDENTITAS ANGGOTA -->
-        <div
-          v-if="!isMember"
-          class="identity-panel"
-        >
+            <div class="online-indicator">
+              <span></span>
+              Ruang diskusi
+            </div>
+          </header>
 
-          <h3>Identifikasi Anggota</h3>
-
-          <p>
-            Masukkan nama dan Gmail yang terdaftar pada keanggotaan kelompok.
-          </p>
-
-          <form
-            class="identity-form"
-            @submit.prevent="identifyMember"
+          <!-- Area percakapan -->
+          <section
+            ref="messageContainer"
+            class="message-area"
           >
-
-            <input
-              v-model="senderName"
-              type="text"
-              placeholder="Nama kamu"
-              autocomplete="name"
-            />
-
-            <input
-              v-model="senderEmail"
-              type="email"
-              placeholder="nama@gmail.com"
-              autocomplete="email"
-            />
-
-            <button type="submit">
-              Masuk Chat
-            </button>
-
-          </form>
-
-          <p class="identity-note">
-            Pencocokan nama dan Gmail ini merupakan identifikasi pada prototipe, bukan autentikasi akun. Hanya anggota berstatus diterima yang dapat mengirim pesan.
-          </p>
-
-        </div>
-
-        <!-- IDENTITAS BERHASIL -->
-        <div
-          v-else
-          class="identity-success"
-        >
-          <span>✓</span>
-
-          <div>
-            <strong>{{ currentMember.name }}</strong>
-            <small>
-              {{ currentMember.role === 'creator' ? 'Ketua Kelompok' : 'Anggota Kelompok' }}
-            </small>
-          </div>
-
-          <button
-            type="button"
-            @click="senderEmail = ''; senderName = ''; successMessage = ''"
-          >
-            Ganti Identitas
-          </button>
-        </div>
-
-        <!-- NOTIFIKASI -->
-        <div
-          v-if="errorMessage"
-          class="chat-notice error-notice"
-        >
-          {{ errorMessage }}
-        </div>
-
-        <div
-          v-if="successMessage"
-          class="chat-notice success-notice"
-        >
-          {{ successMessage }}
-        </div>
-
-        <!-- RIWAYAT PESAN -->
-        <div
-          ref="messageContainer"
-          class="message-area"
-        >
-
-          <div class="date-divider">
-            <span>Riwayat Pesan</span>
-          </div>
-
-          <div
-            v-if="messagesWithMine.length"
-          >
+            <div v-if="messagesWithMine.length === 0" class="empty-chat">
+              <div class="empty-chat-icon">💬</div>
+              <h3>Belum ada percakapan</h3>
+              <p>Mulai diskusi dengan mengirim pesan pertama.</p>
+            </div>
 
             <div
               v-for="message in messagesWithMine"
               :key="message.id"
               class="message-row"
-              :class="{ mine: message.mine }"
+              :class="message.mine ? 'message-mine' : 'message-other'"
             >
-
+              <!-- Avatar anggota lain -->
               <div
                 v-if="!message.mine"
                 class="message-avatar"
               >
-                {{ message.sender.charAt(0).toUpperCase() }}
+                {{ getInitials(message.sender) }}
               </div>
 
               <div class="message-content">
-
-                <strong v-if="!message.mine">
+                <!-- Nama anggota lain -->
+                <div
+                  v-if="!message.mine"
+                  class="sender-name"
+                >
                   {{ message.sender }}
-                </strong>
-
-                <div class="message-bubble">
-                  <p>{{ message.text }}</p>
-
-                  <small>
-                    {{ message.time }}
-                  </small>
                 </div>
 
+                <!-- Bubble pesan -->
+                <div
+                  class="message-bubble"
+                  :class="message.mine ? 'bubble-mine' : 'bubble-other'"
+                >
+                  <p>{{ message.text }}</p>
+
+                  <div
+                    class="message-time"
+                    :class="message.mine ? 'time-mine' : 'time-other'"
+                  >
+                    {{ message.time }}
+                  </div>
+                </div>
               </div>
-
             </div>
+          </section>
 
-          </div>
-
-          <!-- BELUM ADA PESAN -->
-          <div
-            v-else
-            class="empty-chat"
+          <!-- Form input pesan -->
+          <form
+            class="message-form"
+            @submit.prevent="sendMessage"
           >
-            <div>💬</div>
+            <input
+              v-model="messageInput"
+              type="text"
+              placeholder="Tulis pesan..."
+              autocomplete="off"
+              :disabled="sending"
+            />
 
-            <h3>Belum Ada Pesan</h3>
+            <button
+              type="submit"
+              :disabled="!messageInput.trim() || sending"
+            >
+              <span v-if="sending">Mengirim...</span>
+              <span v-else>Kirim</span>
+            </button>
+          </form>
+        </main>
+      </div>
 
-            <p>
-              Mulai percakapan dengan anggota kelompokmu.
-            </p>
-          </div>
-
-        </div>
-
-        <!-- INFORMASI REALTIME -->
-        <div class="typing-area">
-          <small>
-            Riwayat pesan tersimpan di browser ini. Sinkronisasi realtime belum aktif.
-          </small>
-
-          <button
-            type="button"
-            @click="refreshMessages"
-          >
-            ↻ Perbarui pesan
-          </button>
-        </div>
-
-        <!-- INPUT PESAN -->
-        <form
-          class="message-input-area"
-          @submit.prevent="sendMessage"
-        >
-
-          <input
-            v-model="messageInput"
-            type="text"
-            placeholder="Tulis pesan untuk anggota kelompok..."
-            autocomplete="off"
-            :disabled="!isMember"
-          />
-
-          <button
-            type="submit"
-            :disabled="!isMember || !messageInput.trim()"
-          >
-            Kirim ↑
-          </button>
-
-        </form>
-
-      </section>
-
-    </main>
-
+      <div v-else-if="!errorMessage" class="empty-chat">
+        Kelompok tidak ditemukan.
+      </div>
+    </template>
   </div>
 </template>
 
@@ -598,609 +497,498 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-.group-chat-page {
+.chat-page {
   min-height: 100vh;
-  background: #f5f7fb;
-  color: #172033;
-  font-family: Inter, Arial, sans-serif;
-}
-
-.chat-navbar {
-  height: 75px;
-  padding: 0 7%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: white;
-  border-bottom: 1px solid #e8ebf1;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-decoration: none;
-  color: #172033;
-}
-
-.brand-icon {
-  width: 42px;
-  height: 42px;
-  display: grid;
-  place-items: center;
-  background: #2563eb;
-  color: white;
-  font-size: 22px;
-  font-weight: 800;
-  border-radius: 12px;
-}
-
-.brand strong,
-.brand small {
-  display: block;
-}
-
-.brand strong {
-  font-size: 16px;
-  letter-spacing: 1px;
-}
-
-.brand small {
-  margin-top: 3px;
-  color: #8994a7;
-  font-size: 10px;
-}
-
-.back-home,
-.back-group {
-  color: #53627b;
-  font-size: 12px;
-  text-decoration: none;
+  padding: 24px;
+  background: #f4f6fb;
+  color: #1e293b;
 }
 
 .chat-layout {
-  max-width: 1200px;
-  height: 700px;
-  max-height: calc(100vh - 115px);
-  min-height: 450px;
-  margin: 22px auto;
   display: grid;
-  grid-template-columns: 290px 1fr;
-  background: white;
-  border: 1px solid #e8ebf1;
-  border-radius: 15px;
-  overflow: hidden;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 20px;
+  max-width: 1500px;
+  height: calc(100vh - 48px);
+  min-height: 550px;
+  margin: 0 auto;
 }
+
+/* Sidebar */
 
 .group-sidebar {
-  padding: 20px;
-  border-right: 1px solid #edf0f4;
-  overflow-y: auto;
-}
-
-.back-group {
-  display: inline-block;
-  margin-bottom: 25px;
-}
-
-.group-profile {
-  text-align: center;
-  padding-bottom: 23px;
-  border-bottom: 1px solid #edf0f4;
-}
-
-.group-avatar {
-  width: 65px;
-  height: 65px;
-  margin: auto;
-  display: grid;
-  place-items: center;
-  background: #eaf1ff;
-  color: #2563eb;
-  border-radius: 18px;
-  font-size: 25px;
-  font-weight: 800;
-}
-
-.group-profile h2 {
-  font-size: 16px;
-  margin: 13px 0 5px;
-  overflow-wrap: anywhere;
-}
-
-.group-profile p {
-  color: #8994a7;
-  font-size: 11px;
-  margin: 0;
-}
-
-.member-summary {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid #e5eaf2;
+  border-radius: 16px;
+}
+
+.sidebar-top {
+  padding: 20px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.back-link {
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link:hover {
+  text-decoration: underline;
+}
+
+.group-information {
+  padding: 24px 20px;
+  text-align: center;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.group-icon,
+.header-avatar {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  margin-top: 14px;
-  font-size: 10px;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 12px;
+  border-radius: 16px;
+  background: #e8efff;
+  color: #2563eb;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.group-information h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.group-description {
+  margin: 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.member-total {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 20px;
+  padding: 12px;
+  background: #f8fafc;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.member-total span {
   color: #64748b;
 }
 
-.online-text {
-  color: #8994a7;
+.member-total strong {
+  color: #2563eb;
 }
 
-.member-section {
-  padding-top: 20px;
+.members-section {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px;
 }
 
-.member-section h3 {
-  font-size: 12px;
-  margin: 0 0 15px;
+.members-section h3 {
+  margin: 0 0 16px;
+  font-size: 14px;
 }
 
 .member-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 15px;
+  gap: 11px;
+  margin-bottom: 16px;
 }
 
 .member-avatar,
 .message-avatar {
-  position: relative;
-  width: 35px;
-  height: 35px;
+  display: flex;
   flex-shrink: 0;
-  display: grid;
-  place-items: center;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background: #eaf1ff;
+  background: #e8efff;
   color: #2563eb;
   font-size: 12px;
   font-weight: 700;
 }
 
-.member-info strong,
-.member-info small {
-  display: block;
-  overflow-wrap: anywhere;
+.member-information {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
-.member-info strong {
+.member-information strong {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-information span {
+  color: #94a3b8;
   font-size: 11px;
-}
-
-.member-info small {
-  margin-top: 4px;
-  color: #8994a7;
-  font-size: 10px;
 }
 
 .empty-members {
-  color: #8994a7;
-  font-size: 11px;
+  color: #94a3b8;
+  font-size: 12px;
 }
+
+/* Main chat */
 
 .chat-main {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid #e5eaf2;
+  border-radius: 16px;
 }
 
 .chat-header {
-  min-height: 76px;
-  padding: 15px 23px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #edf0f4;
+  gap: 13px;
+  min-height: 78px;
+  padding: 14px 22px;
+  border-bottom: 1px solid #edf0f5;
 }
 
-.chat-title h2 {
+.chat-header .header-avatar {
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  border-radius: 12px;
   font-size: 15px;
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
-.chat-title p {
-  font-size: 10px;
-  color: #8994a7;
-  margin: 5px 0 0;
-}
-
-.chat-member-count {
-  flex-shrink: 0;
-  background: #eaf1ff;
-  color: #2563eb;
-  padding: 7px 10px;
-  border-radius: 20px;
-  font-size: 10px;
-}
-
-.identity-panel {
-  margin: 15px 20px 0;
-  padding: 15px;
-  border: 1px solid #e3eaf8;
-  background: #f8faff;
-  border-radius: 10px;
-}
-
-.identity-panel h3 {
-  font-size: 13px;
-  margin: 0 0 6px;
-}
-
-.identity-panel > p {
-  color: #64748b;
-  font-size: 11px;
-  line-height: 1.6;
-  margin: 0;
-}
-
-.identity-form {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.identity-form input {
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid #e3e8f0;
-  border-radius: 7px;
-  outline: none;
-  font-size: 11px;
-}
-
-.identity-form input:focus {
-  border-color: #2563eb;
-}
-
-.identity-form button {
-  padding: 0 13px;
-  border: none;
-  border-radius: 7px;
-  background: #2563eb;
-  color: white;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.identity-note {
-  margin-top: 9px !important;
-  font-size: 10px !important;
-}
-
-.identity-success {
-  margin: 12px 20px 0;
-  padding: 10px 13px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: #f0fdf4;
-  border: 1px solid #dcfce7;
-  border-radius: 9px;
-}
-
-.identity-success > span {
-  color: #16a34a;
-  font-weight: bold;
-}
-
-.identity-success div {
+.header-information {
   flex: 1;
   min-width: 0;
 }
 
-.identity-success strong,
-.identity-success small {
-  display: block;
-  overflow-wrap: anywhere;
+.header-information h1 {
+  margin: 0 0 5px;
+  font-size: 16px;
 }
 
-.identity-success strong {
-  font-size: 11px;
+.header-information p {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 12px;
 }
 
-.identity-success small {
-  margin-top: 3px;
+.online-indicator {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   color: #64748b;
-  font-size: 10px;
-}
-
-.identity-success button {
-  border: none;
-  background: transparent;
-  color: #2563eb;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.chat-notice {
-  margin: 10px 20px 0;
-  padding: 9px 12px;
-  border-radius: 7px;
   font-size: 11px;
 }
 
-.error-notice {
-  color: #b91c1c;
-  background: #fef2f2;
+.online-indicator span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
 }
 
-.success-notice {
-  color: #15803d;
-  background: #f0fdf4;
-}
+/* Message area */
 
 .message-area {
-  flex: 1;
-  min-height: 0;
-  padding: 22px;
-  overflow-y: auto;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 20px;
-}
-
-.date-divider {
-  align-self: center;
-  color: #9aa4b5;
-  font-size: 10px;
-  margin-bottom: 5px;
+  gap: 18px;
+  overflow-y: auto;
+  padding: 24px;
+  background: #f8fafc;
 }
 
 .message-row {
   display: flex;
   align-items: flex-end;
   gap: 9px;
-  margin-bottom: 18px;
+  width: 100%;
 }
 
-.message-row.mine {
+.message-other {
+  justify-content: flex-start;
+}
+
+.message-mine {
   justify-content: flex-end;
 }
 
 .message-content {
-  max-width: 75%;
+  display: flex;
+  flex-direction: column;
+  max-width: min(72%, 550px);
+  min-width: 0;
 }
 
-.message-content > strong {
-  display: block;
-  font-size: 10px;
-  margin-bottom: 6px;
-  color: #64748b;
+.message-mine .message-content {
+  align-items: flex-end;
+}
+
+.message-other .message-content {
+  align-items: flex-start;
+}
+
+.message-avatar {
+  width: 34px;
+  height: 34px;
+  margin-bottom: 3px;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.sender-name {
+  margin: 0 0 6px 4px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .message-bubble {
-  padding: 11px 13px 7px;
-  background: #f0f2f6;
-  border-radius: 12px 12px 12px 3px;
+  padding: 11px 14px 8px;
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
-.mine .message-bubble {
+.bubble-mine {
+  color: #ffffff;
   background: #2563eb;
-  color: white;
-  border-radius: 12px 12px 3px 12px;
+  border-bottom-right-radius: 4px;
+}
+
+.bubble-other {
+  color: #334155;
+  background: #e9edf3;
+  border-bottom-left-radius: 4px;
 }
 
 .message-bubble p {
-  font-size: 12px;
-  line-height: 1.6;
   margin: 0;
-  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
   white-space: pre-wrap;
 }
 
-.message-bubble small {
-  display: block;
-  text-align: right;
+.message-time {
   margin-top: 5px;
-  font-size: 9px;
-  opacity: 0.7;
+  font-size: 10px;
+  text-align: right;
 }
+
+.time-mine {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.time-other {
+  color: #94a3b8;
+}
+
+/* Empty state */
 
 .empty-chat {
-  margin: auto;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
   text-align: center;
-  color: #8994a7;
 }
 
-.empty-chat div {
-  font-size: 35px;
+.empty-chat-icon {
+  margin-bottom: 12px;
+  font-size: 40px;
 }
 
 .empty-chat h3 {
-  margin-top: 12px;
+  margin: 0 0 7px;
   color: #334155;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .empty-chat p {
-  margin-top: 6px;
-  font-size: 11px;
+  margin: 0;
+  font-size: 13px;
 }
 
-.typing-area {
-  min-height: 35px;
+/* Input */
+
+.message-form {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 22px;
-  color: #9aa4b5;
-  font-size: 10px;
+  gap: 12px;
+  padding: 17px 20px;
+  border-top: 1px solid #edf0f5;
+  background: #ffffff;
 }
 
-.typing-area button {
-  border: none;
-  background: transparent;
-  color: #2563eb;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.message-input-area {
-  display: flex;
-  gap: 10px;
-  padding: 15px 20px;
-  border-top: 1px solid #edf0f4;
-}
-
-.message-input-area input {
+.message-form input {
   flex: 1;
   min-width: 0;
-  border: 1px solid #e3e8f0;
-  border-radius: 9px;
-  padding: 12px;
+  height: 44px;
+  padding: 0 15px;
+  border: 1px solid #dce3ed;
+  border-radius: 10px;
   outline: none;
-  font-size: 12px;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 13px;
 }
 
-.message-input-area input:focus {
+.message-form input:focus {
   border-color: #2563eb;
+  background: #ffffff;
 }
 
-.message-input-area input:disabled {
-  background: #f1f5f9;
-  cursor: not-allowed;
-}
-
-.message-input-area button {
-  border: none;
-  border-radius: 9px;
+.message-form button {
+  min-width: 90px;
   padding: 0 18px;
+  border: none;
+  border-radius: 10px;
   background: #2563eb;
-  color: white;
-  font-size: 12px;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.message-input-area button:disabled {
-  opacity: 0.5;
+.message-form button:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.message-form button:disabled {
   cursor: not-allowed;
+  opacity: 0.55;
 }
 
-.loading-state,
-.empty-state {
-  max-width: 600px;
-  margin: 100px auto;
-  padding: 30px;
-  text-align: center;
+/* Alert dan loading */
+
+.alert {
+  max-width: 1500px;
+  margin: 0 auto 15px;
+  padding: 12px 15px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.alert-error {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.alert-success {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.loading-container {
+  display: flex;
+  min-height: 70vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   color: #64748b;
-}
-
-.empty-state h2 {
-  color: #172033;
-  font-size: 20px;
-  font-weight: bold;
-}
-
-.empty-state p {
-  margin: 10px 0;
   font-size: 13px;
 }
 
-.empty-state a {
-  display: inline-block;
-  margin-top: 15px;
-  color: #2563eb;
-  font-size: 13px;
+.loader {
+  width: 32px;
+  height: 32px;
+  border: 3px solid #dbeafe;
+  border-top-color: #2563eb;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
 }
 
-@media (max-width: 700px) {
-  .chat-navbar {
-    padding: 0 15px;
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
+}
 
-  .chat-layout {
-    margin: 10px;
-    height: calc(100vh - 100px);
-    max-height: none;
-    grid-template-columns: 95px 1fr;
-  }
+/* Responsive tablet dan handphone */
 
-  .group-sidebar {
-    padding: 10px;
-  }
-
-  .group-profile h2 {
-    font-size: 11px;
-  }
-
-  .group-profile p,
-  .member-summary,
-  .back-group {
-    font-size: 9px;
-  }
-
-  .member-item {
-    flex-direction: column;
-    text-align: center;
-    gap: 4px;
-  }
-
-  .member-info strong {
-    font-size: 9px;
-    overflow-wrap: anywhere;
-  }
-
-  .member-section h3 {
-    font-size: 10px;
-    text-align: center;
-  }
-
-  .chat-header {
+@media (max-width: 900px) {
+  .chat-page {
     padding: 12px;
   }
 
-  .chat-title h2 {
-    font-size: 12px;
+  .chat-layout {
+    grid-template-columns: 1fr;
+    height: calc(100vh - 24px);
+    min-height: 500px;
+  }
+
+  .group-sidebar {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .chat-page {
+    padding: 0;
+  }
+
+  .chat-layout {
+    height: 100dvh;
+    min-height: 0;
+    gap: 0;
+  }
+
+  .chat-main {
+    border: none;
+    border-radius: 0;
+  }
+
+  .chat-header {
+    min-height: 68px;
+    padding: 12px 15px;
+  }
+
+  .online-indicator {
+    display: none;
   }
 
   .message-area {
-    padding: 12px 8px;
+    gap: 15px;
+    padding: 18px 12px;
   }
 
   .message-content {
-    max-width: 90%;
+    max-width: 82%;
   }
 
-  .message-input-area {
-    padding: 10px 8px;
-    gap: 5px;
+  .message-form {
+    gap: 8px;
+    padding: 12px;
   }
 
-  .message-input-area input {
-    font-size: 10px;
-    padding: 10px 7px;
-  }
-
-  .message-input-area button {
-    padding: 0 10px;
-  }
-
-  .identity-panel {
-    margin: 10px;
-    padding: 10px;
-  }
-
-  .identity-form {
-    grid-template-columns: 1fr;
-  }
-
-  .identity-form button {
-    padding: 10px;
-  }
-
-  .identity-success {
-    margin: 10px;
-  }
-
-  .typing-area {
-    padding: 5px 8px;
-    font-size: 9px;
+  .message-form button {
+    min-width: 70px;
+    padding: 0 12px;
   }
 }
 </style>

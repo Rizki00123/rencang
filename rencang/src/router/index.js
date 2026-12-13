@@ -2,10 +2,18 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { getCurrentSession } from '../services/auth'
 
+// ==========================================
+// ROUTER CONFIGURATION
+// ==========================================
+
 const router = createRouter({
   history: createWebHistory(),
 
   routes: [
+    // ==========================================
+    // PUBLIC ROUTES
+    // ==========================================
+
     {
       path: '/',
       redirect: '/login',
@@ -14,16 +22,29 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('../views/LoginView.vue'),
+      meta: { guestOnly: true },
     },
     {
       path: '/register',
       name: 'register',
       component: () => import('../views/RegisterView.vue'),
+      meta: { guestOnly: true },
     },
+
+    // ==========================================
+    // PRIVATE ROUTES
+    // ==========================================
+
     {
       path: '/home',
       name: 'home',
       component: () => import('../views/HomeView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/profile',
+      name: 'profile',
+      component: () => import('../views/ProfileView.vue'),
       meta: { requiresAuth: true },
     },
     {
@@ -44,35 +65,72 @@ const router = createRouter({
       component: () => import('../views/ManageApplicationsView.vue'),
       meta: { requiresAuth: true },
     },
+
+    // ==========================================
+    // NOT FOUND
+    // ==========================================
+
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'not-found',
+      component: () => import('../views/NotFoundView.vue'),
+    },
   ],
 })
 
-// Memeriksa status login sebelum membuka halaman
+// ==========================================
+// NAVIGATION GUARD
+// ==========================================
+
 router.beforeEach(async (to) => {
+  const requiresAuth = to.matched.some(
+    (record) => record.meta.requiresAuth
+  )
+
+  const guestOnly = to.matched.some(
+    (record) => record.meta.guestOnly
+  )
+
+  // Periksa session hanya jika diperlukan
+  if (!requiresAuth && !guestOnly) {
+    return true
+  }
+
   let session = null
 
   try {
     session = await getCurrentSession()
   } catch (error) {
     console.error('Gagal memeriksa session:', error)
+
+    // Jangan izinkan akses ke halaman privat
+    if (requiresAuth) {
+      return { name: 'login' }
+    }
+
+    return true
   }
 
   const isLoggedIn = Boolean(session)
 
-  // Halaman yang hanya bisa dibuka setelah login
-  if (to.meta.requiresAuth && !isLoggedIn) {
-    return { name: 'login' }
+  // Pengguna belum login
+  if (requiresAuth && !isLoggedIn) {
+    return {
+      name: 'login',
+      query: { redirect: to.fullPath },
+    }
   }
 
-  // Pengguna yang sudah login tidak perlu kembali ke login/register
-  if (
-    isLoggedIn &&
-    (to.name === 'login' || to.name === 'register')
-  ) {
+  // Pengguna sudah login tidak perlu membuka login/register
+  if (guestOnly && isLoggedIn) {
     return { name: 'home' }
   }
 
   return true
 })
+
+// ==========================================
+// EXPORT ROUTER
+// ==========================================
 
 export default router

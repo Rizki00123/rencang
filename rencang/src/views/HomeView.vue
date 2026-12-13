@@ -1,127 +1,153 @@
 
 <script setup>
-import { computed, ref, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+
 import {
   getGroups,
   createGroup,
   submitApplication as saveApplication,
-  isValidGmail,
-} from '../utils/rencangStorage'
+} from '../services/rencangService'
+
+import { logoutUser } from '../services/auth'
+
+const router = useRouter()
+
+// ==============================
+// DATA KELOMPOK CONTOH
+// ==============================
+
 
 const defaultGroups = [
   {
-    id: 1,
-    title: 'Campus Connect',
+    id: 'demo-1',
+    title: 'Website E-Commerce',
     category: 'Web Development',
-    description: 'Membangun platform digital untuk membantu mahasiswa terhubung dan berkolaborasi.',
-    skills: ['Vue.js', 'Tailwind CSS', 'Node.js'],
+    description:
+      'Membangun website e-commerce dengan fitur katalog produk, keranjang belanja, dan pembayaran.',
+    skills: ['Vue.js', 'JavaScript', 'UI/UX'],
     members: 3,
     capacity: 5,
     demo: true,
   },
   {
-    id: 2,
-    title: 'AI Study Buddy',
-    category: 'Artificial Intelligence',
-    description: 'Mengembangkan asisten belajar berbasis AI untuk membantu mahasiswa memahami materi.',
+    id: 'demo-2',
+    title: 'Aplikasi AI Chatbot',
+    category: 'AI',
+    description:
+      'Mengembangkan chatbot berbasis AI untuk membantu menjawab pertanyaan pengguna.',
     skills: ['Python', 'Machine Learning', 'API'],
     members: 2,
     capacity: 4,
     demo: true,
   },
-  {
-    id: 3,
-    title: 'DesignSpace',
-    category: 'UI/UX Design',
-    description: 'Membuat rancangan antarmuka aplikasi yang modern, intuitif, dan mudah digunakan.',
-    skills: ['Figma', 'Prototyping', 'User Research'],
-    members: 4,
-    capacity: 5,
-    demo: true,
-  },
-  {
-    id: 4,
-    title: 'DataInsight',
-    category: 'Data Science',
-    description: 'Mengolah dan menganalisis data untuk menghasilkan informasi yang bermanfaat.',
-    skills: ['Python', 'Pandas', 'Data Visualization'],
-    members: 2,
-    capacity: 5,
-    demo: true,
-  },
-  {
-    id: 5,
-    title: 'EcoTrack',
-    category: 'Web Development',
-    description: 'Membuat aplikasi web untuk membantu pengguna memantau kepedulian lingkungan.',
-    skills: ['JavaScript', 'Vue.js', 'CSS'],
-    members: 3,
-    capacity: 6,
-    demo: true,
-  },
-  {
-    id: 6,
-    title: 'Smart Vision',
-    category: 'Artificial Intelligence',
-    description: 'Mengembangkan sistem pengenalan objek menggunakan teknologi computer vision.',
-    skills: ['Python', 'OpenCV', 'AI'],
-    members: 4,
-    capacity: 4,
-    demo: true,
-  },
 ]
+
+
+// ==============================
+// STATE
+// ==============================
 
 const groups = ref([])
+const isLoading = ref(false)
+const isCreating = ref(false)
+const isSubmitting = ref(false)
+
 const searchQuery = ref('')
-const activeCategory = ref('Semua')
-const showCreateForm = ref(false)
+const selectedCategory = ref('Semua')
+
+const showCreateModal = ref(false)
+const showDetailModal = ref(false)
+const showJoinModal = ref(false)
+
 const selectedGroup = ref(null)
-const showJoinForm = ref(false)
-const applicationSubmitted = ref(false)
-const notification = ref('')
 
-const router = useRouter()
+const notification = ref({
+  show: false,
+  message: '',
+  type: 'success',
+})
 
-function handleLogout() {
-  const confirmed = window.confirm(
-    'Apakah kamu yakin ingin keluar dari RENCANG?'
-  )
-
-  if (!confirmed) return
-
-  router.push('/login')
-}
-
-
-const categories = [
-  'Semua',
-  'Web Development',
-  'Artificial Intelligence',
-  'UI/UX Design',
-  'Data Science',
-]
-
-const newGroup = ref({
+const createForm = ref({
   title: '',
   category: 'Web Development',
   description: '',
   skills: '',
   capacity: 5,
-  creatorName: '',
-  creatorEmail: '',
 })
 
-const application = ref({
-  name: '',
-  email: '',
+const applicationForm = ref({
   skills: '',
   motivation: '',
 })
 
-function refreshGroups() {
-  groups.value = getGroups()
+// ==============================
+// NOTIFICATION
+// ==============================
+
+function showNotification(message, type = 'success') {
+  notification.value = {
+    show: true,
+    message,
+    type,
+  }
+
+  setTimeout(() => {
+    notification.value.show = false
+  }, 3500)
 }
+
+// ==============================
+// LOAD GROUPS FROM SUPABASE
+// ==============================
+
+async function refreshGroups() {
+  isLoading.value = true
+
+  try {
+    const result = await getGroups()
+    groups.value = Array.isArray(result) ? result : []
+  } catch (error) {
+    console.error('Gagal mengambil kelompok:', error)
+
+    showNotification(
+      error.message || 'Gagal mengambil data kelompok.',
+      'error',
+    )
+  } finally {
+    isLoading.value = false
+  }
+}
+
+// ==============================
+// DISPLAY GROUPS
+// ==============================
+
+const displayedGroups = computed(() => {
+  const allGroups = [...defaultGroups, ...groups.value]
+
+  return allGroups.filter((group) => {
+    const keyword = searchQuery.value.toLowerCase().trim()
+
+    const matchesSearch =
+      !keyword ||
+      group.title?.toLowerCase().includes(keyword) ||
+      group.description?.toLowerCase().includes(keyword) ||
+      group.skills?.some((skill) =>
+        skill.toLowerCase().includes(keyword),
+      )
+
+    const matchesCategory =
+      selectedCategory.value === 'Semua' ||
+      group.category === selectedCategory.value
+
+    return matchesSearch && matchesCategory
+  })
+})
+
+// ==============================
+// MEMBER COUNT
+// ==============================
 
 function getMemberCount(group) {
   if (Array.isArray(group.members)) {
@@ -131,228 +157,213 @@ function getMemberCount(group) {
   return Number(group.members) || 0
 }
 
-const displayedGroups = computed(() => {
-  const createdGroups = groups.value.filter(
-    group => !defaultGroups.some(
-      demo => String(demo.id) === String(group.id),
-    ),
-  )
+// ==============================
+// GROUP STATUS
+// ==============================
 
-  return [...defaultGroups, ...createdGroups]
-})
+function getGroupStatus(group) {
+  const memberCount = getMemberCount(group)
 
-const filteredGroups = computed(() => {
-  const query = searchQuery.value.toLowerCase().trim()
-
-  return displayedGroups.value.filter(group => {
-    const matchesCategory =
-      activeCategory.value === 'Semua' ||
-      group.category === activeCategory.value
-
-    const matchesSearch =
-      !query ||
-      group.title.toLowerCase().includes(query) ||
-      group.category.toLowerCase().includes(query) ||
-      group.description.toLowerCase().includes(query) ||
-      group.skills.some(skill => skill.toLowerCase().includes(query))
-
-    return matchesCategory && matchesSearch
-  })
-})
-
-function showNotification(message) {
-  notification.value = message
-
-  setTimeout(() => {
-    notification.value = ''
-  }, 3500)
-}
-
-function handleSearch() {
-  document.getElementById('group-list')?.scrollIntoView({
-    behavior: 'smooth',
-  })
-}
-
-function handleCreateGroup() {
-  showCreateForm.value = true
-}
-
-function closeCreateForm() {
-  showCreateForm.value = false
-
-  newGroup.value = {
-    title: '',
-    category: 'Web Development',
-    description: '',
-    skills: '',
-    capacity: 5,
-    creatorName: '',
-    creatorEmail: '',
+  if (memberCount >= group.capacity) {
+    return 'Penuh'
   }
+
+  return 'Tersedia'
 }
 
-function submitCreateGroup() {
-  const title = newGroup.value.title.trim()
-  const description = newGroup.value.description.trim()
-  const skills = newGroup.value.skills
+// ==============================
+// CREATE GROUP
+// ==============================
+
+async function submitCreateGroup() {
+  const title = createForm.value.title.trim()
+  const description = createForm.value.description.trim()
+
+  const skills = createForm.value.skills
     .split(',')
-    .map(skill => skill.trim())
+    .map((skill) => skill.trim())
     .filter(Boolean)
 
-  const capacity = Number(newGroup.value.capacity)
-  const creatorName = newGroup.value.creatorName.trim()
-  const creatorEmail = newGroup.value.creatorEmail.trim().toLowerCase()
+  const capacity = Number(createForm.value.capacity)
 
-  if (!title || !description || !skills.length || !creatorName || !creatorEmail) {
-    showNotification('Lengkapi seluruh informasi kelompok dan identitas pembuat.')
-    return
-  }
-
-  if (!isValidGmail(creatorEmail)) {
-    showNotification('Gunakan Gmail yang valid, misalnya nama@gmail.com.')
+  if (!title || !description || skills.length === 0) {
+    showNotification(
+      'Lengkapi nama, deskripsi, dan keahlian kelompok.',
+      'error',
+    )
     return
   }
 
   if (!Number.isInteger(capacity) || capacity < 2 || capacity > 20) {
-    showNotification('Kapasitas anggota harus antara 2 sampai 20 orang.')
+    showNotification(
+      'Kapasitas kelompok harus antara 2 sampai 20 orang.',
+      'error',
+    )
     return
   }
 
-  try {
-    createGroup(
-      {
-        title,
-        category: newGroup.value.category,
-        description,
-        skills,
-        capacity,
-      },
-      {
-        name: creatorName,
-        email: creatorEmail,
-      },
-    )
+  isCreating.value = true
 
-    refreshGroups()
-    closeCreateForm()
-    showNotification('Kelompok berhasil dibuat!')
+  try {
+    await createGroup({
+      title,
+      category: createForm.value.category,
+      description,
+      skills,
+      capacity,
+    })
+
+    // Reset form
+    createForm.value = {
+      title: '',
+      category: 'Web Development',
+      description: '',
+      skills: '',
+      capacity: 5,
+    }
+
+    showCreateModal.value = false
+
+    showNotification('Kelompok berhasil dibuat.')
+
+    await refreshGroups()
   } catch (error) {
-    showNotification(error.message || 'Gagal membuat kelompok.')
+    console.error('Gagal membuat kelompok:', error)
+
+    showNotification(
+      error.message || 'Gagal membuat kelompok.',
+      'error',
+    )
+  } finally {
+    isCreating.value = false
   }
 }
+
+// ==============================
+// GROUP DETAIL
+// ==============================
 
 function handleGroupAction(group) {
   if (group.demo) {
-    showNotification('Kelompok ini merupakan data contoh.')
+    showNotification(
+      'Kelompok ini merupakan data contoh.',
+      'error',
+    )
     return
   }
 
-  refreshGroups()
+  selectedGroup.value = group
+  showDetailModal.value = true
+}
 
-  const latestGroup = groups.value.find(
-    item => String(item.id) === String(group.id),
-  )
+// ==============================
+// OPEN JOIN FORM
+// ==============================
 
-  if (!latestGroup) {
-    showNotification('Kelompok tidak ditemukan.')
+function openJoinModal(group) {
+  if (group.demo) {
+    showNotification(
+      'Kelompok contoh tidak dapat menerima anggota.',
+      'error',
+    )
     return
   }
 
-  selectedGroup.value = latestGroup
-  showJoinForm.value = false
-  applicationSubmitted.value = false
+  if (getMemberCount(group) >= group.capacity) {
+    showNotification(
+      'Kelompok ini sudah mencapai kapasitas maksimal.',
+      'error',
+    )
+    return
+  }
 
-  application.value = {
-    name: '',
-    email: '',
+  selectedGroup.value = group
+
+  applicationForm.value = {
     skills: '',
     motivation: '',
   }
+
+  showDetailModal.value = false
+  showJoinModal.value = true
 }
 
-function closeGroupDetail() {
-  selectedGroup.value = null
-  showJoinForm.value = false
-  applicationSubmitted.value = false
-}
+// ==============================
+// SUBMIT APPLICATION
+// ==============================
 
-function openJoinForm() {
+async function submitApplication() {
   if (!selectedGroup.value) return
 
-  refreshGroups()
+  const skills = applicationForm.value.skills.trim()
+  const motivation = applicationForm.value.motivation.trim()
 
-  const latestGroup = groups.value.find(
-    item => String(item.id) === String(selectedGroup.value.id),
-  )
-
-  if (!latestGroup) {
-    showNotification('Kelompok tidak ditemukan.')
+  if (!skills || !motivation) {
+    showNotification(
+      'Lengkapi keahlian dan alasan bergabung.',
+      'error',
+    )
     return
   }
 
-  selectedGroup.value = latestGroup
-
-  if (getMemberCount(latestGroup) >= latestGroup.capacity) {
-    showNotification('Kelompok ini sudah penuh.')
-    return
-  }
-
-  showJoinForm.value = true
-}
-
-function submitApplication() {
-  if (!selectedGroup.value) return
-
-  const name = application.value.name.trim()
-  const email = application.value.email.trim().toLowerCase()
-  const skills = application.value.skills.trim()
-  const motivation = application.value.motivation.trim()
-
-  if (!name || !email || !skills || !motivation) {
-    showNotification('Lengkapi semua data pengajuan terlebih dahulu.')
-    return
-  }
-
-  if (!isValidGmail(email)) {
-    showNotification('Gunakan Gmail yang valid, misalnya nama@gmail.com.')
-    return
-  }
+  isSubmitting.value = true
 
   try {
-    saveApplication({
-      groupId: selectedGroup.value.id,
-      groupName: selectedGroup.value.title,
-      name,
-      email,
+    await saveApplication(selectedGroup.value.id, {
       skills,
       motivation,
     })
 
-    applicationSubmitted.value = true
-    showJoinForm.value = false
+    showJoinModal.value = false
 
-    showNotification('Pengajuan berhasil dikirim.')
+    applicationForm.value = {
+      skills: '',
+      motivation: '',
+    }
+
+    showNotification(
+      'Permintaan bergabung berhasil dikirim.',
+    )
   } catch (error) {
-    showNotification(error.message || 'Gagal mengirim pengajuan.')
+    console.error('Gagal mengirim permintaan:', error)
+
+    showNotification(
+      error.message || 'Gagal mengirim permintaan bergabung.',
+      'error',
+    )
+  } finally {
+    isSubmitting.value = false
   }
 }
 
-onMounted(refreshGroups)
+// ==============================
+// LOGOUT
+// ==============================
+
+async function handleLogout() {
+  try {
+    await logoutUser()
+    router.push('/login')
+  } catch (error) {
+    console.error('Gagal logout:', error)
+
+    showNotification('Gagal keluar dari akun.', 'error')
+  }
+}
+
+// ==============================
+// INITIALIZATION
+// ==============================
+
+onMounted(() => {
+  refreshGroups()
+})
 </script>
 
 <template>
   <div class="min-h-screen bg-slate-50 text-slate-800">
 
-    <!-- NOTIFICATION -->
-    <div
-      v-if="notification"
-      class="fixed right-5 top-5 z-[100] rounded-xl bg-slate-900 px-5 py-3 text-sm font-medium text-white shadow-xl"
-    >
-      {{ notification }}
-    </div>
-
-    <!-- NAVBAR -->
+   <!-- NAVBAR -->
     <header class="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex max-w-7xl items-center justify-between px-5 py-4">
         <RouterLink to="/home" class="flex items-center gap-3">
@@ -378,12 +389,12 @@ onMounted(refreshGroups)
             Kelompok Saya
           </RouterLink>
 
-          <button
-            @click="handleCreateGroup"
-            class="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+          <RouterLink
+            to="/profile"
+            class="hidden rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 sm:block"
           >
-            + Buat Kelompok
-          </button>
+            Profil
+          </RouterLink>
 
           <button
             @click="handleLogout"
@@ -395,616 +406,509 @@ onMounted(refreshGroups)
       </div>
     </header>
 
-    <main>
+    <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
 
       <!-- HERO -->
-      <section class="bg-gradient-to-br from-indigo-700 via-indigo-600 to-violet-600">
-        <div class="mx-auto max-w-7xl px-5 py-20 text-center sm:py-24">
-          <span class="inline-block rounded-full border border-white/30 bg-white/10 px-4 py-1.5 text-sm font-medium text-indigo-50">
-            Platform Kolaborasi Mahasiswa
+      <section
+        class="mb-10 overflow-hidden rounded-3xl bg-gradient-to-r from-indigo-700 to-violet-600 px-6 py-10 text-white sm:px-10 sm:py-14"
+      >
+        <div class="max-w-2xl">
+          <span
+            class="mb-4 inline-block rounded-full bg-white/15 px-4 py-1 text-sm font-medium"
+          >
+            Temukan Partner Proyekmu
           </span>
 
-          <h2 class="mx-auto mt-6 max-w-3xl text-4xl font-extrabold leading-tight text-white sm:text-5xl">
-            Temukan Teman,
-            <span class="text-indigo-200">Wujudkan Karya.</span>
-          </h2>
-
-          <p class="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-indigo-100 sm:text-lg">
-            Temukan kelompok proyek, bergabung dengan mahasiswa yang memiliki minat serupa,
-            dan mulai wujudkan ide kreatif bersama.
-          </p>
-
-          <div class="mx-auto mt-9 flex max-w-xl flex-col gap-3 sm:flex-row">
-            <input
-              v-model="searchQuery"
-              @keyup.enter="handleSearch"
-              type="text"
-              placeholder="Cari kelompok atau keahlian..."
-              class="min-w-0 flex-1 rounded-xl border border-white/20 bg-white px-5 py-3.5 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:ring-4 focus:ring-indigo-300/40"
-            />
-
-            <button
-              @click="handleSearch"
-              class="rounded-xl bg-slate-900 px-7 py-3.5 text-sm font-semibold text-white transition hover:bg-slate-800"
-            >
-              Cari Kelompok
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- CATEGORY -->
-      <section class="mx-auto max-w-7xl px-5 pt-12">
-        <div class="text-center">
-          <h2 class="text-2xl font-bold text-slate-900">
-            Jelajahi Kelompok
-          </h2>
-          <p class="mt-2 text-sm text-slate-500">
-            Pilih bidang yang sesuai dengan minat dan kemampuanmu.
-          </p>
-        </div>
-
-        <div class="mt-7 flex flex-wrap justify-center gap-2">
-          <button
-            v-for="category in categories"
-            :key="category"
-            @click="activeCategory = category"
-            class="rounded-full border px-5 py-2.5 text-sm font-semibold transition"
-            :class="activeCategory === category
-              ? 'border-indigo-600 bg-indigo-600 text-white'
-              : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-600'"
+          <h1
+            class="mb-4 text-3xl font-bold leading-tight sm:text-5xl"
           >
-            {{ category }}
-          </button>
-        </div>
-      </section>
+            Bangun Proyek Hebat Bersama Rencang
+          </h1>
 
-      <!-- GROUP LIST -->
-      <section id="group-list" class="mx-auto max-w-7xl px-5 py-12">
-        <div class="mb-6 flex items-center justify-between gap-4">
-          <div>
-            <h3 class="text-xl font-bold text-slate-900">
-              Kelompok Tersedia
-            </h3>
-            <p class="mt-1 text-sm text-slate-500">
-              {{ filteredGroups.length }} kelompok ditemukan
-            </p>
-          </div>
+          <p class="mb-7 max-w-xl text-sm leading-relaxed text-indigo-100 sm:text-base">
+            Temukan teman satu minat, bentuk kelompok, dan
+            kembangkan kemampuanmu melalui proyek kolaboratif.
+          </p>
 
           <button
-            @click="handleCreateGroup"
-            class="rounded-lg border border-indigo-200 bg-white px-4 py-2.5 text-sm font-semibold text-indigo-600 transition hover:bg-indigo-50"
+            @click="showCreateModal = true"
+            class="rounded-xl bg-white px-6 py-3 font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50"
           >
             + Buat Kelompok
           </button>
         </div>
+      </section>
 
+      <!-- SECTION TITLE -->
+      <section id="kelompok" class="mb-6">
         <div
-          v-if="filteredGroups.length"
-          class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3"
+          class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"
         >
-          <article
-            v-for="group in filteredGroups"
-            :key="group.id"
-            class="flex flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:-translate-y-1 hover:shadow-lg"
+          <div>
+            <h2 class="text-2xl font-bold text-slate-900">
+              Jelajahi Kelompok
+            </h2>
+
+            <p class="mt-1 text-sm text-slate-500">
+              Temukan kelompok yang sesuai dengan minat dan keahlianmu.
+            </p>
+          </div>
+
+          <button
+            @click="showCreateModal = true"
+            class="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700"
           >
-            <div class="flex items-start justify-between gap-3">
-              <span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-                {{ group.category }}
-              </span>
+            + Buat Kelompok
+          </button>
+        </div>
+      </section>
 
-              <span
-                v-if="getMemberCount(group) >= group.capacity"
-                class="rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-600"
-              >
-                Penuh
-              </span>
+      <!-- SEARCH AND FILTER -->
+      <section class="mb-8">
+        <div class="flex flex-col gap-3 md:flex-row">
 
-              <span
-                v-else
-                class="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700"
-              >
-                Menerima Anggota
-              </span>
-            </div>
+          <div class="relative flex-1">
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="Cari nama kelompok, keahlian, atau deskripsi..."
+              class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+            />
+          </div>
 
-            <h4 class="mt-5 text-lg font-bold text-slate-900">
-              {{ group.title }}
-            </h4>
+          <select
+            v-model="selectedCategory"
+            class="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
+          >
+            <option>Semua</option>
+            <option>Web Development</option>
+            <option>AI</option>
+            <option>UI/UX</option>
+          </select>
 
-            <p class="mt-2 min-h-12 text-sm leading-relaxed text-slate-500">
-              {{ group.description }}
+        </div>
+      </section>
+
+      <!-- LOADING -->
+      <div
+        v-if="isLoading"
+        class="py-16 text-center text-slate-500"
+      >
+        <div
+          class="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-indigo-200 border-t-indigo-600"
+        ></div>
+
+        Memuat data kelompok...
+      </div>
+
+      <!-- GROUP LIST -->
+      <section
+        v-else
+        class="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3"
+      >
+
+        <article
+          v-for="group in displayedGroups"
+          :key="group.id"
+          class="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md"
+        >
+
+          <div class="mb-4 flex items-start justify-between gap-3">
+            <span
+              class="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700"
+            >
+              {{ group.category }}
+            </span>
+
+            <span
+              class="rounded-full px-3 py-1 text-xs font-semibold"
+              :class="
+                getGroupStatus(group) === 'Penuh'
+                  ? 'bg-red-50 text-red-600'
+                  : 'bg-green-50 text-green-700'
+              "
+            >
+              {{ getGroupStatus(group) }}
+            </span>
+          </div>
+
+          <h3 class="mb-2 text-lg font-bold text-slate-900">
+            {{ group.title }}
+          </h3>
+
+          <p class="mb-4 line-clamp-3 text-sm leading-relaxed text-slate-600">
+            {{ group.description }}
+          </p>
+
+          <div class="mb-4">
+            <p class="mb-2 text-xs font-semibold text-slate-500">
+              KEAHLIAN YANG DIBUTUHKAN
             </p>
 
-            <div class="mt-4 flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-2">
               <span
                 v-for="skill in group.skills"
                 :key="skill"
-                class="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600"
+                class="rounded-md bg-slate-100 px-2.5 py-1 text-xs text-slate-600"
               >
                 {{ skill }}
               </span>
             </div>
+          </div>
 
-            <div class="mt-5 border-t border-slate-100 pt-4">
-              <div class="mb-4 flex items-center justify-between text-sm">
-                <span class="text-slate-500">
-                  Anggota kelompok
-                </span>
-
-                <span class="font-semibold text-slate-700">
-                  {{ getMemberCount(group) }}/{{ group.capacity }}
-                </span>
-              </div>
-
-              <div class="h-2 overflow-hidden rounded-full bg-slate-100">
-                <div
-                  class="h-full rounded-full bg-indigo-600 transition-all"
-                  :style="{ width: `${Math.min((getMemberCount(group) / group.capacity) * 100, 100)}%` }"
-                ></div>
-              </div>
+          <div
+            class="mt-auto flex items-center justify-between border-t border-slate-100 pt-4"
+          >
+            <div class="text-sm text-slate-500">
+              <span class="font-semibold text-slate-800">
+                {{ getMemberCount(group) }}/{{ group.capacity }}
+              </span>
+              anggota
             </div>
 
             <button
               @click="handleGroupAction(group)"
-              class="mt-5 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700"
+              class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700"
             >
-              Lihat Kelompok
+              Lihat Detail
             </button>
-          </article>
-        </div>
+          </div>
 
-        <div
-          v-else
-          class="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-16 text-center"
-        >
-          <div class="text-4xl">🔎</div>
+        </article>
 
-          <h4 class="mt-4 font-bold text-slate-800">
-            Kelompok tidak ditemukan
-          </h4>
-
-          <p class="mt-2 text-sm text-slate-500">
-            Coba gunakan kata kunci atau kategori lainnya.
-          </p>
-
-          <button
-            @click="searchQuery = ''; activeCategory = 'Semua'"
-            class="mt-5 text-sm font-semibold text-indigo-600 hover:underline"
-          >
-            Reset pencarian
-          </button>
-        </div>
       </section>
 
-      <!-- CALL TO ACTION -->
-      <section class="mx-5 mb-16 rounded-3xl bg-indigo-50 sm:mx-auto sm:max-w-7xl">
-        <div class="px-6 py-12 text-center sm:px-12">
-          <h2 class="text-2xl font-bold text-slate-900">
-            Belum menemukan kelompok yang sesuai?
-          </h2>
+      <!-- EMPTY STATE -->
+      <div
+        v-if="!isLoading && displayedGroups.length === 0"
+        class="rounded-2xl border border-dashed border-slate-300 bg-white py-16 text-center"
+      >
+        <div class="mb-3 text-4xl">🔎</div>
 
-          <p class="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-slate-600">
-            Buat kelompok sendiri dan ajak mahasiswa lain untuk berkolaborasi
-            mengembangkan ide proyek bersama.
-          </p>
+        <h3 class="font-semibold text-slate-800">
+          Kelompok tidak ditemukan
+        </h3>
 
-          <button
-            @click="handleCreateGroup"
-            class="mt-6 rounded-xl bg-indigo-600 px-6 py-3 font-semibold text-white transition hover:bg-indigo-700"
-          >
-            Buat Kelompok Sekarang
-          </button>
-        </div>
-      </section>
-    </main>
-
-    <!-- FOOTER -->
-    <footer class="border-t border-slate-200 bg-white">
-      <div class="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-5 py-7 text-center sm:flex-row sm:text-left">
-        <div>
-          <p class="font-bold text-slate-900">RENCANG</p>
-          <p class="mt-1 text-xs text-slate-500">
-            Temukan Teman, Wujudkan Karya.
-          </p>
-        </div>
-
-        <p class="text-xs text-slate-400">
-          © 2026 RENCANG. Platform Kolaborasi Mahasiswa.
+        <p class="mt-1 text-sm text-slate-500">
+          Coba gunakan kata kunci atau kategori lainnya.
         </p>
       </div>
-    </footer>
+
+    </main>
 
     <!-- CREATE GROUP MODAL -->
     <div
-      v-if="showCreateForm"
-      class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4"
-      @click.self="closeCreateForm"
+      v-if="showCreateModal"
+      class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+      @click.self="showCreateModal = false"
     >
-      <div class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl sm:p-8">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-xl font-bold text-slate-900">
-              Buat Kelompok Baru
-            </h3>
-            <p class="mt-1 text-sm text-slate-500">
-              Isi informasi kelompok proyekmu.
-            </p>
-          </div>
+      <div
+        class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl"
+      >
+
+        <div class="mb-6 flex items-center justify-between">
+          <h2 class="text-xl font-bold text-slate-900">
+            Buat Kelompok Baru
+          </h2>
 
           <button
-            @click="closeCreateForm"
-            class="rounded-lg px-3 py-2 text-xl text-slate-400 hover:bg-slate-100"
+            @click="showCreateModal = false"
+            class="text-2xl text-slate-400 hover:text-slate-700"
           >
-            ×
+            &times;
           </button>
         </div>
 
-        <form @submit.prevent="submitCreateGroup" class="mt-6 space-y-4">
+        <form
+          @submit.prevent="submitCreateGroup"
+          class="space-y-4"
+        >
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Nama Pembuat Kelompok
-            </label>
-
-            <input
-              v-model="newGroup.creatorName"
-              required
-              type="text"
-              placeholder="Masukkan nama lengkap"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-            />
-          </div>
-
-          <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Gmail Pembuat Kelompok
-            </label>
-
-            <input
-              v-model="newGroup.creatorEmail"
-              required
-              type="email"
-              placeholder="nama@gmail.com"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-            />
-            <p class="mt-1 text-xs text-slate-400">
-              Gunakan alamat Gmail aktif.
-            </p>
-          </div>
-
-          <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
+            <label class="mb-1 block text-sm font-semibold">
               Nama Kelompok
             </label>
 
             <input
-              v-model="newGroup.title"
-              required
-              maxlength="60"
+              v-model="createForm.title"
               type="text"
-              placeholder="Contoh: Smart Campus"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              required
+              maxlength="100"
+              placeholder="Contoh: Website E-Commerce"
+              class="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             />
           </div>
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
+            <label class="mb-1 block text-sm font-semibold">
               Kategori
             </label>
 
             <select
-              v-model="newGroup.category"
-              class="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-indigo-500"
+              v-model="createForm.category"
+              class="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             >
               <option>Web Development</option>
-              <option>Artificial Intelligence</option>
-              <option>UI/UX Design</option>
-              <option>Data Science</option>
+              <option>AI</option>
+              <option>UI/UX</option>
             </select>
           </div>
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Deskripsi Kelompok
+            <label class="mb-1 block text-sm font-semibold">
+              Deskripsi Proyek
             </label>
 
             <textarea
-              v-model="newGroup.description"
+              v-model="createForm.description"
               required
-              maxlength="500"
               rows="3"
-              placeholder="Jelaskan tujuan dan proyek kelompok..."
-              class="w-full resize-none rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
+              maxlength="1000"
+              placeholder="Jelaskan tujuan dan gambaran proyek..."
+              class="w-full resize-none rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             ></textarea>
           </div>
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
+            <label class="mb-1 block text-sm font-semibold">
               Keahlian yang Dibutuhkan
             </label>
 
             <input
-              v-model="newGroup.skills"
-              required
+              v-model="createForm.skills"
               type="text"
-              placeholder="Contoh: Vue.js, Python, Figma"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
+              required
+              placeholder="Contoh: Vue.js, JavaScript, Figma"
+              class="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             />
 
             <p class="mt-1 text-xs text-slate-400">
-              Pisahkan setiap keahlian menggunakan koma.
+              Pisahkan setiap keahlian dengan tanda koma.
             </p>
           </div>
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Kapasitas Maksimal Anggota
+            <label class="mb-1 block text-sm font-semibold">
+              Kapasitas Anggota
             </label>
 
             <input
-              v-model.number="newGroup.capacity"
-              required
+              v-model.number="createForm.capacity"
               type="number"
               min="2"
               max="20"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
+              required
+              class="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             />
           </div>
 
-          <div class="flex gap-3 pt-2">
+          <div class="flex gap-3 pt-3">
             <button
               type="button"
-              @click="closeCreateForm"
-              class="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+              @click="showCreateModal = false"
+              class="flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
             >
               Batal
             </button>
 
             <button
               type="submit"
-              class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
+              :disabled="isCreating"
+              class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Buat Kelompok
+              {{ isCreating ? 'Menyimpan...' : 'Buat Kelompok' }}
             </button>
           </div>
+
         </form>
       </div>
     </div>
 
     <!-- GROUP DETAIL MODAL -->
     <div
-      v-if="selectedGroup && !showJoinForm"
-      class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4"
-      @click.self="closeGroupDetail"
+      v-if="showDetailModal && selectedGroup"
+      class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+      @click.self="showDetailModal = false"
     >
-      <div class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl sm:p-8">
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-              {{ selectedGroup.category }}
-            </span>
+      <div
+        class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl"
+      >
 
-            <h3 class="mt-4 text-2xl font-bold text-slate-900">
-              {{ selectedGroup.title }}
-            </h3>
-          </div>
+        <div class="mb-5 flex items-center justify-between">
+          <h2 class="text-xl font-bold text-slate-900">
+            Detail Kelompok
+          </h2>
 
           <button
-            @click="closeGroupDetail"
-            class="rounded-lg px-3 py-2 text-xl text-slate-400 hover:bg-slate-100"
+            @click="showDetailModal = false"
+            class="text-2xl text-slate-400 hover:text-slate-700"
           >
-            ×
+            &times;
           </button>
         </div>
 
-        <p class="mt-4 text-sm leading-relaxed text-slate-600">
+        <span
+          class="inline-block rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700"
+        >
+          {{ selectedGroup.category }}
+        </span>
+
+        <h3 class="mt-3 text-2xl font-bold text-slate-900">
+          {{ selectedGroup.title }}
+        </h3>
+
+        <p class="mt-3 text-sm leading-relaxed text-slate-600">
           {{ selectedGroup.description }}
         </p>
 
         <div class="mt-6">
-          <h4 class="text-sm font-bold text-slate-800">
+          <h4 class="mb-2 text-sm font-bold text-slate-800">
             Keahlian yang Dibutuhkan
           </h4>
 
-          <div class="mt-3 flex flex-wrap gap-2">
+          <div class="flex flex-wrap gap-2">
             <span
               v-for="skill in selectedGroup.skills"
               :key="skill"
-              class="rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600"
+              class="rounded-md bg-slate-100 px-3 py-1.5 text-xs text-slate-600"
             >
               {{ skill }}
             </span>
           </div>
         </div>
 
-        <div class="mt-6 rounded-xl bg-slate-50 p-4">
-          <div class="flex justify-between text-sm">
-            <span class="text-slate-500">
-              Jumlah Anggota
-            </span>
-
-            <span class="font-bold text-slate-800">
-              {{ getMemberCount(selectedGroup) }}/{{ selectedGroup.capacity }}
-            </span>
-          </div>
-
-          <div class="mt-3 h-2 overflow-hidden rounded-full bg-slate-200">
-            <div
-              class="h-full rounded-full bg-indigo-600"
-              :style="{ width: `${Math.min((getMemberCount(selectedGroup) / selectedGroup.capacity) * 100, 100)}%` }"
-            ></div>
-          </div>
-
-          <div
-            v-if="selectedGroup.members.length"
-            class="mt-4 border-t border-slate-200 pt-4"
-          >
-            <h4 class="text-sm font-bold text-slate-800">
-              Anggota Kelompok
-            </h4>
-
-            <div class="mt-3 space-y-3">
-              <div
-                v-for="member in selectedGroup.members"
-                :key="member.email"
-                class="flex items-center justify-between gap-3"
-              >
-                <div>
-                  <p class="text-sm font-semibold text-slate-800">
-                    {{ member.name }}
-                  </p>
-                  <p class="text-xs text-slate-500">
-                    {{ member.email }}
-                  </p>
-                </div>
-
-                <span class="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
-                  {{ member.role === 'creator' ? 'Pembuat' : 'Anggota' }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div
-          v-if="applicationSubmitted"
-          class="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4"
-        >
-          <p class="font-semibold text-emerald-800">
-            Pengajuan berhasil dikirim!
+        <div class="mt-5 rounded-xl bg-slate-50 p-4">
+          <p class="text-sm text-slate-600">
+            Jumlah anggota
           </p>
 
-          <p class="mt-1 text-sm text-emerald-700">
-            Pengajuanmu tersimpan dan menunggu persetujuan pembuat kelompok.
+          <p class="mt-1 text-lg font-bold text-slate-900">
+            {{ getMemberCount(selectedGroup) }}
+            / {{ selectedGroup.capacity }} orang
           </p>
         </div>
 
         <div class="mt-6 flex gap-3">
           <button
-            @click="closeGroupDetail"
-            class="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+            @click="showDetailModal = false"
+            class="flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
           >
             Tutup
           </button>
 
           <button
-            v-if="!applicationSubmitted"
-            @click="openJoinForm"
+            @click="openJoinModal(selectedGroup)"
             :disabled="getMemberCount(selectedGroup) >= selectedGroup.capacity"
-            class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {{ getMemberCount(selectedGroup) >= selectedGroup.capacity ? 'Kelompok Penuh' : 'Ajukan Bergabung' }}
+            Ajukan Bergabung
           </button>
         </div>
+
       </div>
     </div>
 
     <!-- JOIN APPLICATION MODAL -->
     <div
-      v-if="selectedGroup && showJoinForm"
-      class="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4"
-      @click.self="showJoinForm = false"
+      v-if="showJoinModal && selectedGroup"
+      class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+      @click.self="showJoinModal = false"
     >
-      <div class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl sm:p-8">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-xl font-bold text-slate-900">
-              Ajukan Bergabung
-            </h3>
+      <div
+        class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl"
+      >
 
-            <p class="mt-1 text-sm text-slate-500">
-              {{ selectedGroup.title }}
-            </p>
-          </div>
+        <div class="mb-5 flex items-center justify-between">
+          <h2 class="text-xl font-bold text-slate-900">
+            Ajukan Bergabung
+          </h2>
 
           <button
-            @click="showJoinForm = false"
-            class="rounded-lg px-3 py-2 text-xl text-slate-400 hover:bg-slate-100"
+            @click="showJoinModal = false"
+            class="text-2xl text-slate-400 hover:text-slate-700"
           >
-            ×
+            &times;
           </button>
         </div>
 
-        <form @submit.prevent="submitApplication" class="mt-6 space-y-4">
-          <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Nama Lengkap
-            </label>
+        <div class="mb-5 rounded-xl bg-indigo-50 p-4">
+          <p class="text-xs font-medium text-indigo-600">
+            Kelompok yang dipilih
+          </p>
 
-            <input
-              v-model="application.name"
-              required
-              type="text"
-              placeholder="Masukkan nama lengkap"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
-            />
-          </div>
+          <h3 class="mt-1 font-bold text-indigo-900">
+            {{ selectedGroup.title }}
+          </h3>
+        </div>
 
-          <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Gmail
-            </label>
-
-            <input
-              v-model="application.email"
-              required
-              type="email"
-              placeholder="nama@gmail.com"
-              class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
-            />
-
-            <p class="mt-1 text-xs text-slate-400">
-              Gunakan alamat Gmail yang valid.
-            </p>
-          </div>
+        <form
+          @submit.prevent="submitApplication"
+          class="space-y-4"
+        >
 
           <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Keahlian
+            <label class="mb-1 block text-sm font-semibold">
+              Keahlian yang Kamu Miliki
             </label>
 
             <textarea
-              v-model="application.skills"
-              required
-              rows="2"
-              placeholder="Jelaskan keahlian yang kamu miliki..."
-              class="w-full resize-none rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
-            ></textarea>
-          </div>
-
-          <div>
-            <label class="mb-1.5 block text-sm font-semibold text-slate-700">
-              Alasan Bergabung
-            </label>
-
-            <textarea
-              v-model="application.motivation"
+              v-model="applicationForm.skills"
               required
               rows="3"
-              placeholder="Mengapa kamu ingin bergabung dengan kelompok ini?"
-              class="w-full resize-none rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-indigo-500"
+              maxlength="1000"
+              placeholder="Jelaskan keahlian yang kamu miliki..."
+              class="w-full resize-none rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
             ></textarea>
           </div>
 
-          <div class="flex gap-3 pt-2">
+          <div>
+            <label class="mb-1 block text-sm font-semibold">
+              Alasan Ingin Bergabung
+            </label>
+
+            <textarea
+              v-model="applicationForm.motivation"
+              required
+              rows="4"
+              maxlength="1500"
+              placeholder="Ceritakan alasan dan kontribusi yang ingin kamu berikan..."
+              class="w-full resize-none rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500"
+            ></textarea>
+          </div>
+
+          <div class="flex gap-3 pt-3">
             <button
               type="button"
-              @click="showJoinForm = false"
-              class="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+              @click="showJoinModal = false"
+              class="flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50"
             >
-              Kembali
+              Batal
             </button>
 
             <button
               type="submit"
-              class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
+              :disabled="isSubmitting"
+              class="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Kirim Pengajuan
+              {{ isSubmitting ? 'Mengirim...' : 'Kirim Pengajuan' }}
             </button>
           </div>
+
         </form>
       </div>
+    </div>
+
+    <!-- NOTIFICATION -->
+    <div
+      v-if="notification.show"
+      class="fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl px-5 py-4 text-sm font-medium text-white shadow-lg"
+      :class="
+        notification.type === 'error'
+          ? 'bg-red-600'
+          : 'bg-green-600'
+      "
+    >
+      {{ notification.message }}
     </div>
 
   </div>

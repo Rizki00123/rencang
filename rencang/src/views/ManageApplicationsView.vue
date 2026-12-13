@@ -1,106 +1,62 @@
-
 <script setup>
 import { computed, ref, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
-import {
-  getGroups,
-  getApplications,
-  updateApplication as updateApplicationStorage,
-} from '../utils/rencangStorage'
+import { getMyGroups, getOwnedApplications, processApplication } from '../services/rencangService'
 
 const groups = ref([])
 const applications = ref([])
 const activeFilter = ref('pending')
 const message = ref('')
+const processingId = ref('')
 
-function loadData() {
+async function loadData() {
   try {
-    // Ambil kelompok yang dibuat pada perangkat ini
-    groups.value = getGroups().filter(group => group.createdByMe === true)
-
-    // Ambil seluruh pengajuan
-    applications.value = getApplications()
+    const [myGroups, ownedApplications] = await Promise.all([getMyGroups(), getOwnedApplications()])
+    groups.value = myGroups.filter(group => group.role === 'creator')
+    applications.value = ownedApplications
   } catch (error) {
     console.error('Gagal memuat data:', error)
-    message.value = 'Gagal memuat data pengajuan.'
+    message.value = error.message || 'Gagal memuat data pengajuan.'
   }
 }
 
-const ownedApplications = computed(() => {
-  return applications.value.filter(application =>
-    groups.value.some(
-      group => String(group.id) === String(application.groupId),
-    ),
-  )
-})
+const ownedApplications = computed(() => applications.value.filter(application =>
+  groups.value.some(group => String(group.id) === String(application.groupId)),
+))
+const filteredApplications = computed(() => ownedApplications.value
+  .filter(application => application.status === activeFilter.value)
+  .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)))
+const pendingCount = computed(() => ownedApplications.value.filter(item => item.status === 'pending').length)
+const approvedCount = computed(() => ownedApplications.value.filter(item => item.status === 'approved').length)
+const rejectedCount = computed(() => ownedApplications.value.filter(item => item.status === 'rejected').length)
 
-const filteredApplications = computed(() => {
-  return ownedApplications.value
-    .filter(application => application.status === activeFilter.value)
-    .sort((a, b) => {
-      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
-    })
-})
-
-const pendingCount = computed(() =>
-  ownedApplications.value.filter(
-    application => application.status === 'pending',
-  ).length,
-)
-
-const approvedCount = computed(() =>
-  ownedApplications.value.filter(
-    application => application.status === 'approved',
-  ).length,
-)
-
-const rejectedCount = computed(() =>
-  ownedApplications.value.filter(
-    application => application.status === 'rejected',
-  ).length,
-)
-
-function updateApplication(application, newStatus) {
+async function updateApplication(application, newStatus) {
+  if (processingId.value) return
+  processingId.value = application.id
+  message.value = ''
   try {
-    updateApplicationStorage(application, newStatus)
-
-    loadData()
-
+    await processApplication(application.id, newStatus)
+    await loadData()
     message.value = newStatus === 'approved'
       ? 'Pengajuan berhasil diterima. Anggota telah ditambahkan ke kelompok.'
       : 'Pengajuan berhasil ditolak.'
   } catch (error) {
     console.error('Gagal memperbarui pengajuan:', error)
     message.value = error.message || 'Terjadi kesalahan saat memperbarui pengajuan.'
+  } finally {
+    processingId.value = ''
   }
 }
-
 function getGroupName(groupId) {
-  const group = groups.value.find(
-    item => String(item.id) === String(groupId),
-  )
-
-  return group?.title || 'Kelompok tidak ditemukan'
+  return groups.value.find(item => String(item.id) === String(groupId))?.title || 'Kelompok tidak ditemukan'
 }
-
 function formatDate(date) {
   if (!date) return '-'
-
   const parsedDate = new Date(date)
-
   if (Number.isNaN(parsedDate.getTime())) return '-'
-
-  return parsedDate.toLocaleString('id-ID', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  })
+  return parsedDate.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
 }
-
-function refreshData() {
-  loadData()
-  message.value = ''
-}
-
+function refreshData() { loadData(); message.value = '' }
 onMounted(loadData)
 </script>
 
